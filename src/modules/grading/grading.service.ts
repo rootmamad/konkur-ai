@@ -1,8 +1,9 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull } from 'drizzle-orm';
 
 import { DB } from '../../db/db.module';
 import type { Db } from '../../db/db.module';
+import { attempt } from '../../db/schema/attempt';
 import { correction } from '../../db/schema/correction';
 import { question } from '../../db/schema/question';
 import { response } from '../../db/schema/response';
@@ -11,6 +12,10 @@ import { AIService } from '../ai/ai.service';
 // The seven clauses are a single spec text (9.2, «عینا») — imported, never
 // reworded or duplicated here.
 import { SEVEN_CLAUSES } from '../chat/chat-ai.service';
+import {
+  computeAttemptTotalScore,
+  type AttemptScoreRow,
+} from '../exams/exam-score';
 
 /** Operation label (spec §12; `grade` already exists in `ai_operation`). */
 export const GRADE_OPERATION = 'grade' as const;
@@ -164,6 +169,10 @@ export class GradingService {
    * `status = 'needs_review'`, so already-graded rows are skipped and a
    * re-finish never re-grades. Per-row failures are logged and swallowed —
    * the row simply stays needs_review; the caller is fire-and-forget.
+   *
+   * If at least one row was graded, recompute and persist
+   * `attempt.total_score` from all graded corrections via the shared
+   * Konkur scoring helper.
    */
   async gradeAttempt(attemptId: string): Promise<void> {
     const rows = await this.db
@@ -185,13 +194,16 @@ export class GradingService {
         ),
       );
 
+    let anyGraded = false;
     for (const row of rows) {
       // The SQL already filters to text answers; this local keeps the types
       // honest (the select type carries `string | null`).
       const { textAnswer } = row;
       if (textAnswer === null) continue;
       try {
-        await this.gradeOne({ ...row, textAnswer });
+        if (await this.gradeOne({ ...row, textAnswer })) {
+          anyGraded = true;
+        }
       } catch (err: unknown) {
         // One bad row never blocks the rest; its correction row stays
         // untouched at needs_review for the human reviewer.
@@ -202,6 +214,71 @@ export class GradingService {
         );
       }
     }
+
+    // Recompute attempt.total_score only when something was actually graded.
+    if (!anyGraded) return;
+
+    const scored = await this.recomputeAttemptTotalScore(attemptId);
+    if (scored !== null) {
+      await this.db
+        .update(attempt)
+        .set({ totalScore: scored })
+        .where(eq(attempt.id, attemptId));
+    }
+  }
+
+  /**
+   * Recompute the descriptive attempt total from all response rows and their
+   * correction data (left join so ungraded rows still contribute 0).
+   * Returns null when there is nothing to recompute (no response rows).
+   */
+  private async recomputeAttemptTotalScore(
+    attemptId: string,
+  ): Promise<number | null> {
+    const scoredRows = await this.db
+      .select({
+        responseId: response.id,
+        questionId: response.questionId,
+        selectedOption: response.selectedOption,
+        textAnswer: response.textAnswer,
+        isCorrect: response.isCorrect,
+        correctionStatus: correction.status,
+        correctionTotalScore: correction.totalScore,
+      })
+      .from(response)
+      .leftJoin(correction, eq(correction.responseId, response.id))
+      .where(eq(response.attemptId, attemptId));
+
+    if (scoredRows.length === 0) return null;
+
+    // Sum rubric maxScore per questionId to derive each question's بارم.
+    const questionIds = [...new Set(scoredRows.map((r) => r.questionId))];
+    const rubricRows = await this.db
+      .select({ questionId: rubric.questionId, maxScore: rubric.maxScore })
+      .from(rubric)
+      .where(inArray(rubric.questionId, questionIds));
+    const maxScoreByQuestion = new Map<string, number>();
+    for (const r of rubricRows) {
+      maxScoreByQuestion.set(
+        r.questionId,
+        (maxScoreByQuestion.get(r.questionId) ?? 0) + Number(r.maxScore),
+      );
+    }
+
+    const scoreRows: AttemptScoreRow[] = scoredRows.map((r) => {
+      const maxScore = maxScoreByQuestion.get(r.questionId) ?? null;
+      return {
+        selectedOption: r.selectedOption,
+        textAnswer: r.textAnswer,
+        isCorrect: r.isCorrect,
+        correctionStatus: r.correctionStatus,
+        correctionTotalScore: r.correctionTotalScore,
+        questionMaxScore: maxScore,
+      };
+    });
+
+    const total = computeAttemptTotalScore('descriptive', scoreRows);
+    return total;
   }
 
   /** Grade ONE response: rubric → prompt → runJob → server-owned total. */
@@ -211,7 +288,7 @@ export class GradingService {
     textAnswer: string;
     questionText: string;
     questionType: string;
-  }): Promise<void> {
+  }): Promise<boolean> {
     const rubricParts = await this.loadRubric(row.questionId);
     if (rubricParts.length === 0) {
       // Without a rubric there is nothing to grade against; the row stays
@@ -219,7 +296,7 @@ export class GradingService {
       this.logger.warn(
         `[${row.responseId}] no rubric parts; row left needs_review`,
       );
-      return;
+      return false;
     }
 
     const prompt = buildGradePrompt({
@@ -245,6 +322,7 @@ export class GradingService {
     // uncertain → the row KEEPS needs_review, but the parts + evidence are
     // stored (and the tentative server-computed sum kept) for the human
     // reviewer. Invalid output never reaches this write: runJob raised.
+    const graded = !parsed.uncertain;
     await this.db
       .update(correction)
       .set({
@@ -261,6 +339,8 @@ export class GradingService {
           eq(correction.status, 'needs_review'),
         ),
       );
+
+    return graded;
   }
 
   /** The rubric parts of one question, maxScore as a number. */

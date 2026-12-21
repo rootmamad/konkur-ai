@@ -1,4 +1,5 @@
 import type { Db } from '../../db/db.module';
+import { QuestionType } from '../questions/enums/question-type.enum';
 import type { ReferralsService } from '../referrals/referrals.service';
 import { ExamsService } from './exams.service';
 
@@ -57,9 +58,11 @@ function setup(referrals?: ReferralsService, events: string[] = []) {
   const priv = service as unknown as FinishHelpers;
 
   jest.spyOn(priv, 'requireStudentId').mockResolvedValue(STUDENT_ID);
-  jest
-    .spyOn(priv, 'loadOwnedAttempt')
-    .mockResolvedValue({ id: ATTEMPT_ID, status: 'in_progress' });
+  jest.spyOn(priv, 'loadOwnedAttempt').mockResolvedValue({
+    id: ATTEMPT_ID,
+    status: 'in_progress',
+    settings: { questionType: QuestionType.MULTIPLE_CHOICE },
+  });
   jest.spyOn(priv, 'gradeChoiceResponses').mockResolvedValue(7);
   jest.spyOn(priv, 'queueDescriptiveForReview').mockResolvedValue(undefined);
 

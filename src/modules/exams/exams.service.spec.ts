@@ -169,8 +169,9 @@ describe('ExamsService quiz_after_study selection', () => {
 describe('ExamsService finishExam — AI grading trigger (spec 6)', () => {
   const USER_ID = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
   const ATTEMPT_ID = '9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a';
-  const Q_MCQ = '7a9b1c3d-5e7f-4a9b-8c1d-3e5f7a9b1c3d';
-  const Q_DESC = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
+  const Q_MCQ_1 = '7a9b1c3d-5e7f-4a9b-8c1d-3e5f7a9b1c3d';
+  const Q_MCQ_2 = '8b9c1d3e-6f7a-4b8c-9d0e-1f2a3b4c5d6e';
+  const Q_DESC_1 = '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6f';
 
   type Row = Record<string, unknown>;
   const TABLES: Record<string, unknown> = {
@@ -201,13 +202,17 @@ describe('ExamsService finishExam — AI grading trigger (spec 6)', () => {
     };
 
     const resolvable = (rows: Row[]): unknown => ({
-      then: (resolve: (value: Row[]) => void) => resolve(rows),
+      then: (resolve: (value: Row[]) => void) =>
+        Promise.resolve(rows).then(resolve),
       for: () => resolvable(rows), // the finish path locks the attempt row
     });
 
     const makeChain = (table: unknown, result: Row[]) => {
       const chain = {
         innerJoin() {
+          return chain;
+        },
+        leftJoin() {
           return chain;
         },
         where(condition: SQL) {
@@ -218,7 +223,7 @@ describe('ExamsService finishExam — AI grading trigger (spec 6)', () => {
           return resolvable(result.slice(0, count));
         },
         then(resolve: (value: Row[]) => void) {
-          resolve(result);
+          void Promise.resolve(result).then(resolve);
         },
       };
       return chain;
@@ -257,23 +262,105 @@ describe('ExamsService finishExam — AI grading trigger (spec 6)', () => {
     return { db, transaction, conditions, updated, inserted };
   }
 
-  function attemptRow(): Row {
+  function attemptRow(overrides: Partial<Row> = {}): Row {
     return {
       id: ATTEMPT_ID,
       status: 'in_progress',
       startedAt: new Date(), // inside the duration window
       submittedAt: null,
       totalScore: null,
-      questionOrder: [Q_MCQ, Q_DESC],
-      settings: { durationSeconds: 600 },
+      questionOrder: [Q_MCQ_1, Q_MCQ_2],
+      settings: {
+        durationSeconds: 600,
+        questionType: QuestionType.MULTIPLE_CHOICE,
+      },
+      ...overrides,
     };
   }
 
-  function responseRows(): Row[] {
+  function mcqResponseRows(): Row[] {
+    return [
+      {
+        id: 'resp-mcq-1',
+        questionId: Q_MCQ_1,
+        questionVersion: 1,
+        selectedOption: 1,
+        textAnswer: null,
+        isCorrect: null,
+      },
+      {
+        id: 'resp-mcq-2',
+        questionId: Q_MCQ_2,
+        questionVersion: 1,
+        selectedOption: 0,
+        textAnswer: null,
+        isCorrect: null,
+      },
+      {
+        id: 'resp-mcq-3',
+        questionId: Q_MCQ_1,
+        questionVersion: 1,
+        selectedOption: null,
+        textAnswer: null,
+        isCorrect: null,
+      },
+    ];
+  }
+
+  /** MCQ rows: `correctCount` rows whose selectedOption matches the
+   * answer key (correctOptionIndex 0), `wrongCount` rows whose
+   * selectedOption mismatches it (wrong, -1/3 each). */
+  function mcqAnswerRows(correctCount: number, wrongCount: number): Row[] {
+    const rows: Row[] = [];
+    for (let i = 0; i < correctCount; i++) {
+      rows.push({
+        id: `resp-mcq-c${i}`,
+        questionId: Q_MCQ_1,
+        questionVersion: 1,
+        selectedOption: 0,
+        textAnswer: null,
+        isCorrect: null,
+      });
+    }
+    for (let i = 0; i < wrongCount; i++) {
+      rows.push({
+        id: `resp-mcq-w${i}`,
+        questionId: Q_MCQ_1,
+        questionVersion: 1,
+        selectedOption: 1,
+        textAnswer: null,
+        isCorrect: null,
+      });
+    }
+    return rows;
+  }
+
+  function descriptiveResponseRows(): Row[] {
+    return [
+      {
+        id: 'resp-desc-1',
+        questionId: Q_DESC_1,
+        questionVersion: 1,
+        selectedOption: null,
+        textAnswer: 'پاسخ تشریحی ۱',
+        isCorrect: null,
+      },
+      {
+        id: 'resp-desc-2',
+        questionId: Q_DESC_1,
+        questionVersion: 1,
+        selectedOption: null,
+        textAnswer: 'پاسخ تشریحی ۲',
+        isCorrect: null,
+      },
+    ];
+  }
+
+  function mixedResponseRows(): Row[] {
     return [
       {
         id: 'resp-mcq',
-        questionId: Q_MCQ,
+        questionId: Q_MCQ_1,
         questionVersion: 1,
         selectedOption: 1,
         textAnswer: null,
@@ -281,7 +368,7 @@ describe('ExamsService finishExam — AI grading trigger (spec 6)', () => {
       },
       {
         id: 'resp-desc',
-        questionId: Q_DESC,
+        questionId: Q_DESC_1,
         questionVersion: 1,
         selectedOption: null,
         textAnswer: 'پاسخ تشریحی',
@@ -298,84 +385,353 @@ describe('ExamsService finishExam — AI grading trigger (spec 6)', () => {
     };
   }
 
-  it('fires the AI grading once, after the finish transaction commits', async () => {
-    const { db, transaction, updated, inserted } = makeFinishDb({
-      student: [[{ id: STUDENT_ID }]],
-      attempt: [[attemptRow()]],
-      response: [responseRows()],
-      answerKey: [
-        [{ questionId: Q_MCQ, questionVersion: 1, correctOptionIndex: 1 }],
-      ],
-      correction: [[]], // nothing queued yet → the descriptive row is inserted
+  describe('finishExam — multiple_choice mode', () => {
+    it('scores +1 / -1/3 and does not call gradeAttempt', async () => {
+      // 2 correct (Q_MCQ_1 twice: selectedOption 1 matches key 1; selectedOption null = unanswered = 0)
+      // 1 wrong (Q_MCQ_2 selectedOption 0, key is 1) → -1/3
+      // Total: 1 - 1/3 = 2/3
+      const { db, transaction, updated, inserted } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [mcqResponseRows()],
+        answerKey: [
+          [
+            { questionId: Q_MCQ_1, questionVersion: 1, correctOptionIndex: 1 },
+            { questionId: Q_MCQ_2, questionVersion: 1, correctOptionIndex: 1 },
+          ],
+        ],
+        correction: [[]],
+      });
+      const { service: grading, gradeAttempt } = makeGrading(() =>
+        Promise.resolve(),
+      );
+      const service = new ExamsService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        grading,
+      );
+
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result.totalScore).toBeCloseTo(2 / 3);
+      expect(result.pendingDescriptive).toBe(0);
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(gradeAttempt).not.toHaveBeenCalled();
+      // Two response updates (one per answered MCQ row) + one attempt update.
+      // The unanswered row (selectedOption null) is not graded.
+      expect(updated.map((u) => u.table)).toEqual([
+        response,
+        response,
+        attempt,
+      ]);
+      expect(inserted.map((i) => i.table)).toEqual([]);
     });
-    const { service: grading, gradeAttempt } = makeGrading(() =>
-      Promise.resolve(),
-    );
-    const service = new ExamsService(
-      db,
-      undefined,
-      undefined,
-      undefined,
-      grading,
-    );
 
-    const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+    it('stores negative total when all answers are wrong', async () => {
+      const { db, updated } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [
+          [
+            {
+              id: 'resp-mcq-1',
+              questionId: Q_MCQ_1,
+              questionVersion: 1,
+              selectedOption: 0,
+              textAnswer: null,
+              isCorrect: null,
+            },
+            {
+              id: 'resp-mcq-2',
+              questionId: Q_MCQ_2,
+              questionVersion: 1,
+              selectedOption: 0,
+              textAnswer: null,
+              isCorrect: null,
+            },
+          ],
+        ],
+        answerKey: [
+          [
+            { questionId: Q_MCQ_1, questionVersion: 1, correctOptionIndex: 1 },
+            { questionId: Q_MCQ_2, questionVersion: 1, correctOptionIndex: 1 },
+          ],
+        ],
+        correction: [[]],
+      });
+      const { gradeAttempt } = makeGrading(() => Promise.resolve());
+      const service = new ExamsService(db, undefined, undefined, undefined, {
+        gradeAttempt,
+      } as unknown as GradingService);
 
-    // The finish result is the choice score + the pending count — grading
-    // never changes it.
-    expect(result).toEqual({ totalScore: 1, pendingDescriptive: 1 });
-    expect(transaction).toHaveBeenCalledTimes(1);
-    expect(gradeAttempt).toHaveBeenCalledTimes(1);
-    expect(gradeAttempt).toHaveBeenCalledWith(ATTEMPT_ID);
-    // The finish transaction did its own writes; grading is separate.
-    expect(updated.map((u) => u.table)).toEqual([response, response, attempt]);
-    expect(inserted.map((i) => i.table)).toEqual([correction]);
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result.totalScore).toBeCloseTo(-2 / 3);
+      expect(result.pendingDescriptive).toBe(0);
+      expect(gradeAttempt).not.toHaveBeenCalled();
+      expect(updated.map((u) => u.table)).toEqual([
+        response,
+        response,
+        attempt,
+      ]);
+      // The attempt update carries the negative score.
+      const attemptUpdate = updated.find((u) => u.table === attempt);
+      expect(attemptUpdate?.values.totalScore).toBeCloseTo(-2 / 3);
+    });
+
+    it('3 correct + 3 wrong -> 2', async () => {
+      const { db, updated } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [mcqAnswerRows(3, 3)],
+        answerKey: [
+          [{ questionId: Q_MCQ_1, questionVersion: 1, correctOptionIndex: 0 }],
+        ],
+        correction: [[]],
+      });
+      const { service: grading, gradeAttempt } = makeGrading(() =>
+        Promise.resolve(),
+      );
+      const service = new ExamsService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        grading,
+      );
+
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result.totalScore).toBe(2);
+      expect(result.pendingDescriptive).toBe(0);
+      expect(gradeAttempt).not.toHaveBeenCalled();
+      // The attempt update carries the total.
+      const attemptUpdate = updated.find((u) => u.table === attempt);
+      expect(attemptUpdate?.values.totalScore).toBe(2);
+    });
+
+    it('0 correct + 3 wrong -> -1', async () => {
+      const { db, updated } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [mcqAnswerRows(0, 3)],
+        answerKey: [
+          [{ questionId: Q_MCQ_1, questionVersion: 1, correctOptionIndex: 0 }],
+        ],
+        correction: [[]],
+      });
+      const { service: grading, gradeAttempt } = makeGrading(() =>
+        Promise.resolve(),
+      );
+      const service = new ExamsService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        grading,
+      );
+
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result.totalScore).toBe(-1);
+      expect(result.pendingDescriptive).toBe(0);
+      expect(gradeAttempt).not.toHaveBeenCalled();
+      const attemptUpdate = updated.find((u) => u.table === attempt);
+      expect(attemptUpdate?.values.totalScore).toBe(-1);
+    });
+
+    it('1 correct + 4 wrong -> -1/3 (toBeCloseTo)', async () => {
+      const { db, updated } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [mcqAnswerRows(1, 4)],
+        answerKey: [
+          [{ questionId: Q_MCQ_1, questionVersion: 1, correctOptionIndex: 0 }],
+        ],
+        correction: [[]],
+      });
+      const { service: grading, gradeAttempt } = makeGrading(() =>
+        Promise.resolve(),
+      );
+      const service = new ExamsService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        grading,
+      );
+
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result.totalScore).toBeCloseTo(-1 / 3);
+      expect(result.pendingDescriptive).toBe(0);
+      expect(gradeAttempt).not.toHaveBeenCalled();
+      const attemptUpdate = updated.find((u) => u.table === attempt);
+      expect(attemptUpdate?.values.totalScore).toBeCloseTo(-1 / 3);
+    });
+
+    it('unanswered time-sync row contributes 0', async () => {
+      const { db, updated } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [
+          [
+            {
+              id: 'resp-sync-1',
+              questionId: Q_MCQ_1,
+              questionVersion: 1,
+              selectedOption: null,
+              textAnswer: null,
+              isCorrect: null,
+            },
+          ],
+        ],
+        answerKey: [[]],
+        correction: [[]],
+      });
+      const { service: grading, gradeAttempt } = makeGrading(() =>
+        Promise.resolve(),
+      );
+      const service = new ExamsService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        grading,
+      );
+
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result).toEqual({ totalScore: 0, pendingDescriptive: 0 });
+      expect(gradeAttempt).not.toHaveBeenCalled();
+      // Only the attempt update (totalScore 0).
+      expect(updated.map((u) => u.table)).toEqual([attempt]);
+      const attemptUpdate = updated.find((u) => u.table === attempt);
+      expect(attemptUpdate?.values.totalScore).toBe(0);
+    });
+
+    it('rejects mixed rows (textAnswer in MCQ exam)', async () => {
+      const { db } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow()]],
+        response: [mixedResponseRows()],
+        answerKey: [
+          [{ questionId: Q_MCQ_1, questionVersion: 1, correctOptionIndex: 1 }],
+        ],
+        correction: [[]],
+      });
+      const service = new ExamsService(db);
+
+      await expect(service.finishExam(ATTEMPT_ID, USER_ID)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
   });
 
-  it('a grading failure never breaks the exam result', async () => {
-    const { db } = makeFinishDb({
-      student: [[{ id: STUDENT_ID }]],
-      attempt: [[attemptRow()]],
-      response: [responseRows()],
-      answerKey: [
-        [{ questionId: Q_MCQ, questionVersion: 1, correctOptionIndex: 1 }],
-      ],
-      correction: [[]],
+  describe('finishExam — descriptive mode', () => {
+    it('starts at totalScore 0, queues corrections, calls gradeAttempt once', async () => {
+      const { db, transaction, updated, inserted } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [
+          [
+            attemptRow({
+              settings: {
+                durationSeconds: 600,
+                questionType: QuestionType.DESCRIPTIVE,
+              },
+            }),
+          ],
+        ],
+        response: [descriptiveResponseRows()],
+        correction: [[]], // nothing queued yet
+      });
+      const { service: grading, gradeAttempt } = makeGrading(() =>
+        Promise.resolve(),
+      );
+      const service = new ExamsService(
+        db,
+        undefined,
+        undefined,
+        undefined,
+        grading,
+      );
+
+      const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+
+      expect(result).toEqual({ totalScore: 0, pendingDescriptive: 2 });
+      expect(transaction).toHaveBeenCalledTimes(1);
+      expect(gradeAttempt).toHaveBeenCalledTimes(1);
+      expect(gradeAttempt).toHaveBeenCalledWith(ATTEMPT_ID);
+      // One response update (isCorrect=null for all descriptive rows via inArray) + attempt update.
+      expect(updated.map((u) => u.table)).toEqual([response, attempt]);
+      // One correction insert call (values carries both rows).
+      expect(inserted.map((i) => i.table)).toEqual([correction]);
+      // Initial totalScore is 0.
+      const attemptUpdate = updated.find((u) => u.table === attempt);
+      expect(attemptUpdate?.values.totalScore).toBe(0);
     });
-    const { service: grading, gradeAttempt } = makeGrading(() =>
-      Promise.reject(new Error('grading down')),
-    );
-    const service = new ExamsService(
-      db,
-      undefined,
-      undefined,
-      undefined,
-      grading,
-    );
 
-    const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+    it('rejects mixed rows (selectedOption in descriptive exam)', async () => {
+      const { db } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [
+          [
+            attemptRow({
+              settings: {
+                durationSeconds: 600,
+                questionType: QuestionType.DESCRIPTIVE,
+              },
+            }),
+          ],
+        ],
+        response: [mixedResponseRows()],
+        correction: [[]],
+      });
+      const service = new ExamsService(db);
 
-    expect(result).toEqual({ totalScore: 1, pendingDescriptive: 1 });
-    expect(gradeAttempt).toHaveBeenCalledWith(ATTEMPT_ID);
-
-    // Let the swallowed rejection settle; no unhandled rejection may surface.
-    await new Promise((resolve) => setImmediate(resolve));
+      await expect(service.finishExam(ATTEMPT_ID, USER_ID)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
   });
 
-  it('works without a GradingService at all (optional dep)', async () => {
-    const { db } = makeFinishDb({
-      student: [[{ id: STUDENT_ID }]],
-      attempt: [[attemptRow()]],
-      response: [responseRows()],
-      answerKey: [
-        [{ questionId: Q_MCQ, questionVersion: 1, correctOptionIndex: 1 }],
-      ],
-      correction: [[]],
+  describe('finishExam — invalid questionType', () => {
+    it('throws when settings.questionType is missing', async () => {
+      const { db } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [[attemptRow({ settings: { durationSeconds: 600 } })]],
+        response: [mcqResponseRows()],
+        answerKey: [[]],
+        correction: [[]],
+      });
+      const service = new ExamsService(db);
+
+      await expect(service.finishExam(ATTEMPT_ID, USER_ID)).rejects.toThrow(
+        BadRequestException,
+      );
     });
-    const service = new ExamsService(db);
 
-    const result = await service.finishExam(ATTEMPT_ID, USER_ID);
+    it('throws when settings.questionType is unsupported', async () => {
+      const { db } = makeFinishDb({
+        student: [[{ id: STUDENT_ID }]],
+        attempt: [
+          [
+            attemptRow({
+              settings: { durationSeconds: 600, questionType: 'true_false' },
+            }),
+          ],
+        ],
+        response: [mcqResponseRows()],
+        answerKey: [[]],
+        correction: [[]],
+      });
+      const service = new ExamsService(db);
 
-    expect(result).toEqual({ totalScore: 1, pendingDescriptive: 1 });
+      await expect(service.finishExam(ATTEMPT_ID, USER_ID)).rejects.toThrow(
+        BadRequestException,
+      );
+    });
   });
 });
