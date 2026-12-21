@@ -64,6 +64,13 @@
       "when": 1794502941195,
       "tag": "0008_careless_slipstream",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797842894726,
+      "tag": "0009_amazing_squirrel_girl",
+      "breakpoints": true
     }
   ]
 }

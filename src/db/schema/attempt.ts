@@ -1,5 +1,5 @@
 import {
-  integer,
+  doublePrecision,
   pgEnum,
   pgTable,
   text,
@@ -34,7 +34,7 @@ export const attempt = pgTable('attempt', {
     .notNull()
     .defaultNow(),
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
-  totalScore: integer('total_score'),
+  totalScore: doublePrecision('total_score'),
   idempotencyKey: text('idempotency_key').unique(),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()

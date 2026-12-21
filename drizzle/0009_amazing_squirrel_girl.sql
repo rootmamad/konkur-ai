@@ -1,0 +1,1 @@
+ALTER TABLE "attempt" ALTER COLUMN "total_score" SET DATA TYPE double precision;
