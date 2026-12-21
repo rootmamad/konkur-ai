@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   IsArray,
-  IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsUUID,
@@ -10,7 +10,10 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
-import { QuestionType } from '../../questions/enums/question-type.enum';
+import {
+  QuestionType,
+  SUPPORTED_QUESTION_TYPES,
+} from '../../questions/enums/question-type.enum';
 import { examTemplateKind } from '../../../db/schema/exam';
 import {
   MAX_EXAM_DURATION_SECONDS,
@@ -40,12 +43,15 @@ export class CountsDto {
 }
 
 export class StartExamDto {
-  @ApiProperty({ enum: QuestionType, example: QuestionType.MULTIPLE_CHOICE })
-  @IsEnum(QuestionType)
+  @ApiProperty({
+    enum: SUPPORTED_QUESTION_TYPES,
+    example: QuestionType.MULTIPLE_CHOICE,
+  })
+  @IsIn([...SUPPORTED_QUESTION_TYPES])
   questionType: QuestionType;
 
   @ApiProperty({ enum: examTemplateKind.enumValues, example: 'general_prep' })
-  @IsEnum(examTemplateKind)
+  @IsIn(examTemplateKind.enumValues)
   kind: ExamKind;
 
   @ApiProperty({ type: CountsDto, required: false })

@@ -1,6 +1,6 @@
 import {
   IsArray,
-  IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -8,8 +8,12 @@ import {
   Max,
   Min,
 } from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
 
-import { QuestionType } from '../enums/question-type.enum';
+import {
+  QuestionType,
+  SUPPORTED_QUESTION_TYPES,
+} from '../enums/question-type.enum';
 
 export class CreateQuestionDto {
   @IsString()
@@ -44,7 +48,11 @@ export class CreateQuestionDto {
   @IsOptional()
   explanation?: string;
 
-  @IsEnum(QuestionType)
+  @ApiProperty({
+    enum: SUPPORTED_QUESTION_TYPES,
+    example: QuestionType.MULTIPLE_CHOICE,
+  })
+  @IsIn([...SUPPORTED_QUESTION_TYPES])
   questionType: QuestionType;
 }
 export class UpdateQuestionDto {
@@ -81,7 +89,12 @@ export class UpdateQuestionDto {
   @IsOptional()
   explanation?: string;
 
-  @IsEnum(QuestionType)
+  @ApiProperty({
+    enum: SUPPORTED_QUESTION_TYPES,
+    example: QuestionType.MULTIPLE_CHOICE,
+    required: false,
+  })
+  @IsIn([...SUPPORTED_QUESTION_TYPES])
   @IsOptional()
   questionType?: QuestionType;
 }

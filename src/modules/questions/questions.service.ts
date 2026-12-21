@@ -16,7 +16,11 @@ import { explanation } from '../../db/schema/explanation';
 import { rubric } from '../../db/schema/rubric';
 import { topic } from '../../db/schema/topic';
 import { response } from '../../db/schema/response';
-import { QuestionType } from './enums/question-type.enum';
+import {
+  QuestionType,
+  SUPPORTED_QUESTION_TYPES,
+  isSupportedQuestionType,
+} from './enums/question-type.enum';
 import { CreateQuestionDto, UpdateQuestionDto } from './dto/question.dto';
 import {
   QuestionListQueryDto,
@@ -75,6 +79,7 @@ export class QuestionsService {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   async createQuestion(dto: CreateQuestionDto): Promise<QuestionWithDetails> {
+    this.assertSupportedQuestionType(dto.questionType);
     this.assertChoiceShape(
       dto.questionType,
       dto.options,
@@ -177,6 +182,9 @@ export class QuestionsService {
     id: string,
     dto: UpdateQuestionDto,
   ): Promise<QuestionWithDetails> {
+    if (dto.questionType !== undefined) {
+      this.assertSupportedQuestionType(dto.questionType);
+    }
     const existing = await this.requireQuestion(id);
     if (!EDITABLE_STATUSES.has(existing.status)) {
       throw new ConflictException(
@@ -316,6 +324,22 @@ export class QuestionsService {
     if (query.topicId) conditions.push(eq(question.topicId, query.topicId));
 
     return conditions;
+  }
+
+  /**
+   * Runtime guard (defense in depth beyond the DTO): authoring must only
+   * accept the question types the answering pipeline implements. The DB enum
+   * keeps TRUE_FALSE / FILL_BLANK / MULTI_PART for legacy/future rows, which
+   * stay readable through filters but can never be authored or entered.
+   */
+  private assertSupportedQuestionType(
+    type: unknown,
+    field = 'questionType',
+  ): void {
+    if (isSupportedQuestionType(type)) return;
+    throw new BadRequestException(
+      `Unsupported ${field}: ${String(type)}. Supported types are: ${SUPPORTED_QUESTION_TYPES.join(', ')}`,
+    );
   }
 
   private assertChoiceShape(
