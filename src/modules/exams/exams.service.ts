@@ -40,7 +40,16 @@ import { answerKey } from '../../db/schema/answer-key';
 import { questionMastery } from '../../db/schema/question-mastery';
 import { quotaUsage, subscription } from '../../db/schema/billing';
 import { appConfig } from '../../db/schema/app-config';
-import { QuestionType } from '../questions/enums/question-type.enum';
+import {
+  QuestionType,
+  SUPPORTED_QUESTION_TYPES,
+  isSupportedQuestionType,
+} from '../questions/enums/question-type.enum';
+import {
+  computeAttemptTotalScore,
+  type AttemptScoreRow,
+  type ExamQuestionMode,
+} from './exam-score';
 import { StartExamDto, CountsDto } from './dto/start-exam.dto';
 import { RecommendationDto } from './dto/recommendation.dto';
 // Value import (not `import type`): design:paramtypes must carry the real
@@ -173,6 +182,16 @@ export class ExamsService {
     dto: StartExamDto,
     clientKey: string,
   ): Promise<ExamSession> {
+    // 0) Contract guard before any paid-plan check, student lookup, quota, or
+    // DB access: only the question types the answering pipeline implements may
+    // be entered, so a student never lands in an unanswerable exam. The DB enum
+    // still holds TRUE_FALSE/FILL_BLANK/MULTI_PART for legacy rows.
+    if (!isSupportedQuestionType(dto.questionType)) {
+      throw new BadRequestException(
+        `Unsupported questionType: ${dto.questionType}. Supported types are: ${SUPPORTED_QUESTION_TYPES.join(', ')}`,
+      );
+    }
+
     // 1) Subscription check for simulation kinds (before resolving student).
     if (dto.kind === 'konkur_sim' || dto.kind === 'final_sim') {
       if (!(await this.hasPaidPlan(userId))) {
@@ -366,25 +385,46 @@ export class ExamsService {
     const attemptNumber =
       (await this.countPriorAttempts(studentId, questionId, attemptId)) + 1;
 
-    // Upsert keeps the save idempotent: a retried or changed answer
-    // overwrites the same row instead of creating duplicates. activeSeconds is
-    // the cumulative time on the question (spec 8), so overwriting is safe.
-    await this.db
+    // One row per (attempt_id, question_id) (unique response_attempt_question_uq,
+    // spec 8/12). CREATE-vs-OVERWRITE is decided atomically in Postgres:
+    // ON CONFLICT DO NOTHING + RETURNING tells us whether THIS call created the
+    // row, with no separate pre-SELECT to race against concurrent submits.
+    const insertValues = {
+      attemptId,
+      questionId,
+      questionVersion: q.version,
+      ...stored,
+      activeSeconds,
+      attemptNumber,
+      answeredAt: new Date(),
+    };
+    const [created] = await this.db
       .insert(response)
-      .values({
-        attemptId,
-        questionId,
-        questionVersion: q.version,
-        ...stored,
-        activeSeconds,
-        attemptNumber,
-        answeredAt: new Date(),
-      })
-      .onConflictDoUpdate({
+      .values(insertValues)
+      .onConflictDoNothing({
         target: [response.attemptId, response.questionId],
-        set: { ...stored, activeSeconds, answeredAt: new Date() },
-      });
+      })
+      .returning({ id: response.id });
 
+    if (!created) {
+      // The row already existed: overwrite the answer/time in place.
+      // attemptNumber and questionVersion keep their initial values, and
+      // question_mastery is NEVER touched here — one outcome per response
+      // row, not per HTTP submission.
+      await this.db
+        .update(response)
+        .set({ ...stored, activeSeconds, answeredAt: new Date() })
+        .where(
+          and(
+            eq(response.attemptId, attemptId),
+            eq(response.questionId, questionId),
+          ),
+        );
+      return;
+    }
+
+    // This call created the row — record the outcome exactly once (spec 7),
+    // only for graded choice questions with a matching answer key (unchanged).
     const qType = q.type as QuestionType;
     if (
       qType === QuestionType.MULTIPLE_CHOICE ||
@@ -477,18 +517,60 @@ export class ExamsService {
         .select()
         .from(response)
         .where(eq(response.attemptId, attemptId));
+
+      // --- Determine exam mode from settings.questionType ------------------
+      const questionType = (
+        ctx.settings as { questionType?: string } | undefined
+      )?.questionType;
+      let mode: ExamQuestionMode;
+      if (questionType === QuestionType.MULTIPLE_CHOICE) {
+        mode = 'multiple_choice';
+      } else if (questionType === QuestionType.DESCRIPTIVE) {
+        mode = 'descriptive';
+      } else {
+        throw new BadRequestException(
+          `Unsupported exam questionType: ${String(questionType)}`,
+        );
+      }
+
+      // --- Enforce homogeneity: no mixed question types -------------------
+      if (mode === 'multiple_choice') {
+        if (rows.some((r) => r.textAnswer !== null)) {
+          throw new BadRequestException(
+            'Mixed question types are not supported: textAnswer present in a multiple_choice exam',
+          );
+        }
+      } else {
+        if (rows.some((r) => r.selectedOption !== null)) {
+          throw new BadRequestException(
+            'Mixed question types are not supported: selectedOption present in a descriptive exam',
+          );
+        }
+      }
+
       const descriptive = rows.filter((r) => r.textAnswer !== null);
       const choice = rows.filter((r) => r.selectedOption !== null);
 
-      const totalScore = await this.gradeChoiceResponses(tx, choice);
-      await this.queueDescriptiveForReview(tx, descriptive);
+      let totalScore: number;
+      let pendingDescriptive: number;
+
+      if (mode === 'multiple_choice') {
+        // MCQ: Konkur negative marking via the shared helper.
+        totalScore = await this.gradeChoiceResponses(tx, choice);
+        pendingDescriptive = 0;
+      } else {
+        // Descriptive: nothing graded yet → total 0, corrections queued.
+        totalScore = 0;
+        await this.queueDescriptiveForReview(tx, descriptive);
+        pendingDescriptive = descriptive.length;
+      }
 
       await tx
         .update(attempt)
         .set({ status: 'submitted', submittedAt: new Date(), totalScore })
         .where(eq(attempt.id, attemptId));
 
-      return { totalScore, pendingDescriptive: descriptive.length };
+      return { totalScore, pendingDescriptive };
     });
 
     // Referral progression (spec §11): fire-and-forget AFTER the finish
@@ -505,19 +587,20 @@ export class ExamsService {
         ),
       );
 
-    // AI rubric grading of the descriptive answers (spec 6): also
-    // fire-and-forget AFTER the finish transaction commits — grading never
-    // breaks the exam result, and a grading failure only leaves the
-    // correction rows at needs_review for the human reviewer.
-    void this.grading
-      ?.gradeAttempt(attemptId)
-      ?.catch((err: unknown) =>
-        this.logger.warn(
-          `[${attemptId}] AI grading trigger failed: ${String(
-            err instanceof Error ? err.message : err,
-          )}`,
-        ),
-      );
+    // AI rubric grading of the descriptive answers (spec 6): only for
+    // descriptive exams that actually have pending answers. MCQ exams must
+    // never call gradeAttempt.
+    if (result.pendingDescriptive > 0) {
+      void this.grading
+        ?.gradeAttempt(attemptId)
+        ?.catch((err: unknown) =>
+          this.logger.warn(
+            `[${attemptId}] AI grading trigger failed: ${String(
+              err instanceof Error ? err.message : err,
+            )}`,
+          ),
+        );
+    }
 
     return result;
   }
@@ -2064,7 +2147,8 @@ export class ExamsService {
       ]),
     );
 
-    let score = 0;
+    // Build AttemptScoreRow entries for the shared Konkur scoring helper.
+    const scoreRows: AttemptScoreRow[] = [];
     for (const r of rows) {
       const correct = correctByVersion.get(
         `${r.questionId}:${r.questionVersion}`,
@@ -2072,9 +2156,16 @@ export class ExamsService {
       // Missing key => unknown (null), never a silent "wrong".
       const isCorrect = correct == null ? null : correct === r.selectedOption;
       await tx.update(response).set({ isCorrect }).where(eq(response.id, r.id));
-      if (isCorrect) score += 1;
+      scoreRows.push({
+        selectedOption: r.selectedOption,
+        textAnswer: null,
+        isCorrect,
+        correctionStatus: null,
+        correctionTotalScore: null,
+        questionMaxScore: null,
+      });
     }
-    return score;
+    return computeAttemptTotalScore('multiple_choice', scoreRows);
   }
 
   /** Spec 6: descriptive answers are never string-matched; they wait for rubric grading. */
