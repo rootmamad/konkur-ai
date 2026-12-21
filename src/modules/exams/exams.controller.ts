@@ -98,6 +98,19 @@ export class ExamsController {
     return this.examsService.finishExam(attemptId, user.userId);
   }
 
+  // Static routes must be declared before the parameterized `:attemptId`
+  // route, or Nest/Express would match GET /exams/recommendation against
+  // `:attemptId` and the UUID pipe would reject it with 400.
+  @Get('recommendation')
+  @ApiOperation({
+    summary: 'Get deterministic quiz recommendation for the student',
+  })
+  getRecommendation(
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<RecommendationDto> {
+    return this.examsService.getRecommendation(user.userId);
+  }
+
   @Get(':attemptId')
   getExamAttempt(
     @Param('attemptId', ParseUUIDPipe) attemptId: string,
@@ -109,15 +122,5 @@ export class ExamsController {
   @Get()
   getUserExams(@CurrentUser() user: AuthenticatedUser) {
     return this.examsService.getUserExams(user.userId);
-  }
-
-  @Get('recommendation')
-  @ApiOperation({
-    summary: 'Get deterministic quiz recommendation for the student',
-  })
-  getRecommendation(
-    @CurrentUser() user: AuthenticatedUser,
-  ): Promise<RecommendationDto> {
-    return this.examsService.getRecommendation(user.userId);
   }
 }
