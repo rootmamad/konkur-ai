@@ -7,6 +7,7 @@ import {
 import { ExamsController } from './exams.controller';
 import type { Db } from '../../db/db.module';
 import type { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { QuestionType } from '../questions/enums/question-type.enum';
 import { ExamsService } from './exams.service';
 
 const ATTEMPT_ID = '2f1c6a4e-8b3d-4c5f-9a7e-1d2b3c4e5f60';
@@ -22,7 +23,7 @@ type AttemptContext = {
   submittedAt: Date | null;
   totalScore: number | null;
   questionOrder: string[];
-  settings: { durationSeconds: number };
+  settings: { durationSeconds: number; questionType: string };
 };
 
 function makeContext(overrides: Partial<AttemptContext> = {}): AttemptContext {
@@ -33,7 +34,10 @@ function makeContext(overrides: Partial<AttemptContext> = {}): AttemptContext {
     submittedAt: null,
     totalScore: null,
     questionOrder: [QUESTION_ID],
-    settings: { durationSeconds: 600 },
+    settings: {
+      durationSeconds: 600,
+      questionType: QuestionType.MULTIPLE_CHOICE,
+    },
     ...overrides,
   };
 }
@@ -183,7 +187,10 @@ describe('ExamsService.syncQuestionTime (spec 8)', () => {
       service,
       makeContext({
         startedAt: new Date(Date.now() - 3_600_000),
-        settings: { durationSeconds: 60 },
+        settings: {
+          durationSeconds: 60,
+          questionType: QuestionType.MULTIPLE_CHOICE,
+        },
       }),
     );
 
