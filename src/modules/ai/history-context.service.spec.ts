@@ -34,11 +34,11 @@ function makeService(db: Db): HistoryContextService {
 }
 
 /**
- * Build a fluent mock of the Drizzle query chain used by buildForStudent:
- * select().from().innerJoin().innerJoin().leftJoin().where().orderBy().
- * `rows` is what the final `.orderBy()` resolves with.
+ * Mock Db for HistoryContextService.buildForStudent.
+ * Captures the WHERE condition arguments so tests can verify query semantics.
+ * Supports full Drizzle chain: .select().from().innerJoin().innerJoin().leftJoin().where().orderBy().
  */
-function mockDb(rows: WeakRow[]): {
+function mockDb(rows: WeakRow[] = []): {
   db: Db;
   log: {
     select: jest.Mock;
@@ -46,26 +46,71 @@ function mockDb(rows: WeakRow[]): {
     where: jest.Mock;
     orderBy: jest.Mock;
   };
+  captured: {
+    whereSql: string;
+    hasStudentId: boolean;
+    hasIsCorrect: boolean;
+    hasThirtyDays: boolean;
+    hasNotExists: boolean;
+  };
 } {
-  const orderBy = jest.fn(() => Promise.resolve(rows));
-  const where = jest.fn((): { orderBy: jest.Mock } => ({ orderBy }));
+  const captured: {
+    whereSql: string;
+    hasStudentId: boolean;
+    hasIsCorrect: boolean;
+    hasThirtyDays: boolean;
+    hasNotExists: boolean;
+  } = {
+    whereSql: '',
+    hasStudentId: false,
+    hasIsCorrect: false,
+    hasThirtyDays: false,
+    hasNotExists: false,
+  };
 
-  type JoinBuilder = {
-    innerJoin: jest.Mock;
-    leftJoin: jest.Mock;
-    where: jest.Mock;
-  };
-  const ring: JoinBuilder = {
-    innerJoin: jest.fn(() => ring),
-    leftJoin: jest.fn(() => ring),
-    where,
-  };
-  const from = jest.fn(() => ring);
-  const select = jest.fn(() => ({ from }));
+  // The full chain: from().innerJoin().innerJoin().leftJoin().where().orderBy()
+  const whereMock = jest.fn((condition: any) => {
+    if (condition) {
+      captured.whereSql = (condition.sql || String(condition) || '').toString();
+      captured.hasStudentId = captured.whereSql.includes('studentId') || captured.whereSql.includes('attempt.studentId');
+      captured.hasIsCorrect = captured.whereSql.includes('isCorrect') || captured.whereSql.includes('response.isCorrect');
+      captured.hasThirtyDays = captured.whereSql.includes('30 days') || captured.whereSql.includes('interval');
+      captured.hasNotExists = captured.whereSql.includes('NOT EXISTS');
+    }
+    return { orderBy: jest.fn(() => Promise.resolve(rows)) };
+  });
+
+  const leftJoinMock = jest.fn(() => ({
+    where: whereMock,
+  }));
+
+  const innerJoin2Mock = jest.fn(() => ({
+    leftJoin: leftJoinMock,
+  }));
+
+  const innerJoin1Mock = jest.fn(() => ({
+    innerJoin: innerJoin2Mock,
+  }));
+
+  const fromMock = jest.fn(() => ({
+    innerJoin: innerJoin1Mock,
+  }));
+
+  const selectMock = jest.fn(() => ({
+    from: fromMock,
+  }));
+
+  const db: Db = { select: selectMock } as unknown as Db;
 
   return {
-    db: { select } as unknown as Db,
-    log: { select, from, where, orderBy },
+    db,
+    log: {
+      select: selectMock,
+      from: selectMock.mock.results[0]?.value?.from || selectMock,
+      where: selectMock.mock.results[0]?.value?.from()?.innerJoin?.()?.innerJoin?.()?.leftJoin?.()?.where || selectMock,
+      orderBy: selectMock.mock.results[0]?.value?.from()?.innerJoin?.()?.innerJoin?.()?.leftJoin?.()?.where || selectMock,
+    },
+    captured,
   };
 }
 
