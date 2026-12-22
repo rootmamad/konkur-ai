@@ -191,11 +191,31 @@ export class QuestionsService {
         'Published or archived questions are immutable until question versioning is implemented',
       );
     }
+    // Read the stored answer key once, before any validation or write, so the
+    // effective index reflects reality rather than only what the DTO supplies.
+    const [storedKey] = await this.db
+      .select({ correctOptionIndex: answerKey.correctOptionIndex })
+      .from(answerKey)
+      .where(
+        and(
+          eq(answerKey.questionId, id),
+          eq(answerKey.questionVersion, existing.version),
+        ),
+      )
+      .limit(1);
+
+    const effectiveType = (dto.questionType ?? existing.type) as QuestionType;
+    const effectiveIndex =
+      dto.correctOptionIndex !== undefined
+        ? dto.correctOptionIndex
+        : (storedKey?.correctOptionIndex ?? null);
+
     this.assertChoiceShape(
-      dto.questionType ?? (existing.type as QuestionType),
+      effectiveType,
       dto.options ??
         (existing.options as Array<{ text: string }>).map((o) => o.text),
-      dto.correctOptionIndex,
+      effectiveIndex,
+      true, // updateQuestion must always resolve to a valid MCQ answer key
     );
 
     await this.db.transaction(async (tx) => {
@@ -216,10 +236,23 @@ export class QuestionsService {
 
       await tx.update(question).set(changes).where(eq(question.id, id));
 
-      if (dto.correctOptionIndex !== undefined) {
+      const isMcq = effectiveType === QuestionType.MULTIPLE_CHOICE;
+      const storedIndex = storedKey?.correctOptionIndex ?? null;
+
+      if (isMcq && dto.correctOptionIndex !== undefined) {
         await tx
           .update(answerKey)
           .set({ correctOptionIndex: dto.correctOptionIndex })
+          .where(
+            and(
+              eq(answerKey.questionId, id),
+              eq(answerKey.questionVersion, existing.version),
+            ),
+          );
+      } else if (!isMcq && storedIndex != null) {
+        await tx
+          .update(answerKey)
+          .set({ correctOptionIndex: null })
           .where(
             and(
               eq(answerKey.questionId, id),
@@ -345,16 +378,29 @@ export class QuestionsService {
   private assertChoiceShape(
     type: QuestionType,
     options?: string[],
-    correctIndex?: number,
+    correctIndex?: number | null,
+    requireKey = false,
   ): void {
     if (type !== QuestionType.MULTIPLE_CHOICE) return;
-    if (!options || options.length < 2) {
+    const n = (options ?? []).length;
+    if (n !== 4) {
       throw new BadRequestException(
-        'Multiple-choice questions need at least 2 options',
+        `Multiple-choice question needs exactly 4 options (got ${n})`,
       );
     }
-    if (correctIndex !== undefined && correctIndex >= options.length) {
-      throw new BadRequestException('correctOptionIndex is out of range');
+    const resolved = correctIndex ?? null;
+    if (requireKey && resolved == null) {
+      throw new BadRequestException(
+        'Multiple-choice question requires correctOptionIndex in range 0-3',
+      );
+    }
+    if (
+      resolved != null &&
+      (!Number.isInteger(resolved) || resolved < 0 || resolved > 3)
+    ) {
+      throw new BadRequestException(
+        `correctOptionIndex ${resolved} is out of range for 4 options (expected 0-3)`,
+      );
     }
   }
 
