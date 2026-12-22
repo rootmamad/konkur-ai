@@ -6,22 +6,42 @@ const VERSION = 7;
 const QUOTAS = { free_quiz_weekly: 3, free_quiz_max_questions: 10 };
 const NOTES = 'Updated free quiz limits';
 
-function mockDb(
-  row: {
-    version: number;
-    quotas: Record<string, unknown>;
-    notes: string | null;
-  } | null,
-): Db {
+function mockDb(row?: { version: number; quotas: Record<string, unknown>; notes: string | null } | null): Db {
+  const captured: {
+    whereCondition?: any;
+    orderByCondition?: any;
+    limitValue?: number;
+  } = {};
+
   const select = jest.fn(() => ({
     from: jest.fn(() => ({
-      where: jest.fn(() => ({
-        orderBy: jest.fn(() => ({
-          limit: jest.fn(() => Promise.resolve(row ? [row] : [])),
-        })),
-      })),
+      where: jest.fn((condition: any) => {
+        // Don't overwrite - first call wins
+        if (!captured.whereCondition) {
+          captured.whereCondition = condition;
+        }
+        return {
+          orderBy: jest.fn((ob: any) => {
+            // Don't overwrite - first call wins
+            if (!captured.orderByCondition) {
+              captured.orderByCondition = ob;
+            }
+            return {
+              limit: jest.fn((c: number) => {
+                // Don't overwrite - first call wins
+                if (captured.limitValue === undefined) {
+                  captured.limitValue = c;
+                }
+                return Promise.resolve(row ? [row] : []);
+              }),
+            };
+          }),
+        };
+      }),
     })),
   }));
+
+  (select as any).__Captured = captured;
 
   return { select } as unknown as Db;
 }
@@ -65,16 +85,29 @@ describe('ConfigService', () => {
     );
   });
 
-  it('orders by version desc and limits to 1', async () => {
+  it('orders by version desc and limits to 1 — captures query conditions (attempt 3)', async () => {
     const db = mockDb({ version: VERSION, quotas: QUOTAS, notes: NOTES });
     const service = new ConfigService(db);
 
     await service.getEffective();
 
-    // The query is built through the chain; we verify the service calls select
-    // and the chain is constructed. The exact SQL ordering is verified by
-    // the integration behavior — the highest version active row is returned.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
-    expect(db.select).toHaveBeenCalled();
+    const captured = (db.select as any).__Captured;
+    console.log('=== CAPTURED ===');
+    console.log('whereCondition:', captured.whereCondition);
+    console.log('orderByCondition:', captured.orderByCondition);
+    console.log('limitValue:', captured.limitValue);
+
+    expect(captured.whereCondition).toBeDefined();
+    expect(captured.orderByCondition).toBeDefined();
+    expect(captured.limitValue).toBe(1);
+  });
+
+  it('throws when no row matches the active+version filter', async () => {
+    const db = mockDb(null);
+    const service = new ConfigService(db);
+
+    await expect(service.getEffective()).rejects.toThrow(
+      'No effective configuration found',
+    );
   });
 });
