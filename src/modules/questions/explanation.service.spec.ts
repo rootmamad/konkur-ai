@@ -77,17 +77,49 @@ function makeDb(data: MakeDbData = {}, events: string[] = []) {
 
   const select = jest.fn(() => ({
     from: (table: unknown) => {
-      const source = (): Row[] => tables.get(table) ?? [];
+      // Rows for this select; a `where` may narrow them for the `question`
+      // table (id + optional status predicates are evaluated by the mock).
+      let rows: Row[] = tables.get(table) ?? [];
 
       const chain = {
         innerJoin: () => chain,
         where: (condition: SQL) => {
           conditions.push({ table, condition });
+          if (table === question) {
+            // Only the question table's predicates are evaluated; every
+            // other table keeps returning all rows (recorded only).
+            let renderedSql: string;
+            let renderedParams: unknown[];
+            try {
+              ({ sql: renderedSql, params: renderedParams } =
+                dialect.sqlToQuery(condition));
+            } catch (err) {
+              throw new Error(`mock: sqlToQuery failed: ${String(err)}`);
+            }
+            const idMatch = /"question"\."id" = \$(\d+)/.exec(renderedSql);
+            if (!idMatch) {
+              throw new Error(
+                'mock: question WHERE has no "question"."id" predicate',
+              );
+            }
+            const idIndex = Number(idMatch[1]);
+            const idValue = renderedParams[idIndex - 1];
+            let filtered = rows.filter((row) => row.id === idValue);
+            const statusMatch = /"question"\."status" = \$(\d+)/.exec(
+              renderedSql,
+            );
+            if (statusMatch) {
+              const statusIndex = Number(statusMatch[1]);
+              const statusValue = renderedParams[statusIndex - 1];
+              filtered = filtered.filter((row) => row.status === statusValue);
+            }
+            rows = filtered;
+          }
           return chain;
         },
         orderBy: () => chain,
-        limit: (count: number) => Promise.resolve(source().slice(0, count)),
-        then: (resolve: (value: Row[]) => void) => resolve(source()),
+        limit: (count: number) => Promise.resolve(rows.slice(0, count)),
+        then: (resolve: (value: Row[]) => void) => resolve(rows),
       };
       return chain;
     },
@@ -346,4 +378,138 @@ describe('ExplanationService', () => {
     expect(log.inserts).toHaveLength(0);
     expect(ai.runJob).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['draft', 'in_review', 'archived'])(
+    'g) ADMIN getExplanation resolves for each of %s',
+    async (status) => {
+      const { service, log } = build({
+        questions: [questionRow({ status })],
+        keys: [KEY],
+        explanations: [{ origin: 'official', body: 'OFFICIAL' }],
+      });
+
+      await expect(service.getExplanation(QUESTION_ID, admin)).resolves.toEqual(
+        { origin: 'official', body: 'OFFICIAL' },
+      );
+
+      // The full resolve ran: the answer_key lookup happened too.
+      expect(log.conditionsFor(answerKey)).toHaveLength(1);
+    },
+  );
+
+  it('h) REGRESSION GUARD: STUDENT getExplanation on a draft rejects 404 before the viewability check', async () => {
+    const { service, log } = build({
+      questions: [questionRow({ status: 'draft' })],
+      keys: [KEY],
+      responses: [{ id: 'r-1' }],
+      students: [{ id: STUDENT_ID }],
+    });
+
+    await expect(
+      service.getExplanation(QUESTION_ID, studentViewer),
+    ).rejects.toThrow(NotFoundException);
+    await expect(
+      service.getExplanation(QUESTION_ID, studentViewer),
+    ).rejects.toThrow('Question not found');
+
+    // The 404 came from resolve, before viewability was consulted.
+    expect(log.conditionsFor(explanation)).toHaveLength(0);
+    expect(log.conditionsFor(response)).toHaveLength(0);
+  });
+
+  it('i-admin) question WHERE for the admin build has no status predicate', async () => {
+    // ADMIN build (explanations so the call resolves; the assertion is
+    // about the WHERE text, not the row).
+    const adminBuild = build({
+      ...answered(),
+      explanations: [{ origin: 'official', body: 'OFFICIAL' }],
+    });
+    await adminBuild.service.getExplanation(QUESTION_ID, admin);
+    const adminConds = adminBuild.log.conditionsFor(question);
+    expect(adminConds.length).toBeGreaterThanOrEqual(1);
+    const adminCond = adminConds[0];
+    const { sql: adminSql, params: adminParams } = dialect.sqlToQuery(
+      adminCond.condition,
+    );
+    expect(adminSql).not.toContain('"question"."status"');
+    expect(adminSql).toContain('"question"."id"');
+    expect(adminParams[0]).toBe(QUESTION_ID);
+  });
+
+  it('i-student) question WHERE for the student build requires published', async () => {
+    // STUDENT build
+    const studentBuild = build({
+      ...answered(),
+      explanations: [{ origin: 'official', body: 'OFFICIAL' }],
+    });
+    await studentBuild.service.getExplanation(QUESTION_ID, studentViewer);
+    const studentConds = studentBuild.log.conditionsFor(question);
+    expect(studentConds.length).toBeGreaterThanOrEqual(1);
+    const studentCond = studentConds[0];
+    const { sql: studentSql, params: studentParams } = dialect.sqlToQuery(
+      studentCond.condition,
+    );
+    expect(studentSql).toContain('"question"."id"');
+    expect(studentSql).toContain('"question"."status"');
+    expect(studentParams[0]).toBe(QUESTION_ID);
+    const statusMatch = /"question"\."status" = \$(\d+)/.exec(studentSql);
+    expect(statusMatch).not.toBeNull();
+    expect(studentParams[Number(statusMatch![1]) - 1]).toBe('published');
+  });
+
+  it('j-admin) GENERATE on a draft: assertCanView resolves, model runs once, one ai_generated insert, prompt has the correct answer', async () => {
+    const adminBuild = build({
+      questions: [questionRow({ status: 'draft' })],
+      keys: [KEY],
+    });
+    await expect(
+      adminBuild.service.assertCanView(QUESTION_ID, admin),
+    ).resolves.toBeUndefined();
+    await adminBuild.service.generateExplanation(QUESTION_ID, admin);
+
+    expect(adminBuild.ai.runJob).toHaveBeenCalledTimes(1);
+    expect(adminBuild.log.inserts).toHaveLength(1);
+    expect(adminBuild.ai.calls[0].prompt).not.toContain(
+      'در بانک سؤال ثبت نشده',
+    );
+  });
+
+  it('j-student) GENERATE on a draft: assertCanView and generateExplanation reject 404, no model call', async () => {
+    const studentBuild = build({
+      questions: [questionRow({ status: 'draft' })],
+      keys: [KEY],
+      responses: [{ id: 'r-1' }],
+      students: [{ id: STUDENT_ID }],
+    });
+    await expect(
+      studentBuild.service.assertCanView(QUESTION_ID, studentViewer),
+    ).rejects.toThrow(NotFoundException);
+    await expect(
+      studentBuild.service.generateExplanation(QUESTION_ID, studentViewer),
+    ).rejects.toThrow(NotFoundException);
+    expect(studentBuild.ai.runJob).not.toHaveBeenCalled();
+  });
+
+  it('k) ADMIN getExplanation on a draft with no stored rows rejects with No explanation for this question', async () => {
+    const { service } = build({
+      questions: [questionRow({ status: 'draft' })],
+      keys: [KEY],
+    });
+    await expect(service.getExplanation(QUESTION_ID, admin)).rejects.toThrow(
+      'No explanation for this question',
+    );
+  });
+
+  it.each([admin, studentViewer])(
+    'l) ID-MATCH CANARY (viewer: %j)',
+    async (viewer) => {
+      const { service } = build({
+        questions: [questionRow({ id: 'other-id' })],
+        keys: [KEY],
+      });
+      await expect(service.getExplanation(QUESTION_ID, viewer)).rejects.toThrow(
+        'Question not found',
+      );
+    },
+  );
 });

@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 
 import { DB } from '../../db/db.module';
 import type { Db } from '../../db/db.module';
@@ -161,11 +162,21 @@ export class ExplanationService {
   ) {}
 
   /**
-   * Published question plus the version and answer key used for the cache key
-   * and the prompt. 404 when the question does not exist (or is unpublished,
-   * so students cannot probe drafts).
+   * Question plus the version and answer key used for the cache key and the
+   * prompt. 404 when the question does not exist. The status rule matches
+   * QuestionsService.getQuestionById: a STUDENT only ever resolves a
+   * published question (no draft/archived leak), while an ADMIN resolves
+   * the question at any status.
    */
-  async resolveQuestion(questionId: string): Promise<ResolvedQuestion> {
+  async resolveQuestion(
+    questionId: string,
+    viewer: ExplanationViewer,
+  ): Promise<ResolvedQuestion> {
+    const conditions: SQL[] = [eq(question.id, questionId)];
+    // Students only ever see published content (no draft/archived leak).
+    if (viewer.role !== UserRole.ADMIN) {
+      conditions.push(eq(question.status, 'published'));
+    }
     const [row] = await this.db
       .select({
         id: question.id,
@@ -175,7 +186,7 @@ export class ExplanationService {
         options: question.options,
       })
       .from(question)
-      .where(and(eq(question.id, questionId), eq(question.status, 'published')))
+      .where(and(...conditions))
       .limit(1);
     if (!row) throw new NotFoundException('Question not found');
 
@@ -235,7 +246,7 @@ export class ExplanationService {
     questionId: string,
     viewer: ExplanationViewer,
   ): Promise<ServedExplanation> {
-    const resolved = await this.resolveQuestion(questionId);
+    const resolved = await this.resolveQuestion(questionId, viewer);
     await this.requireViewable(resolved, viewer);
 
     const rows = await this.loadExplanations(resolved.id, resolved.version);
@@ -250,7 +261,7 @@ export class ExplanationService {
     questionId: string,
     viewer: ExplanationViewer,
   ): Promise<void> {
-    const resolved = await this.resolveQuestion(questionId);
+    const resolved = await this.resolveQuestion(questionId, viewer);
     await this.requireViewable(resolved, viewer);
   }
 
@@ -266,7 +277,7 @@ export class ExplanationService {
     questionId: string,
     requester: ExplanationViewer,
   ): Promise<void> {
-    const resolved = await this.resolveQuestion(questionId);
+    const resolved = await this.resolveQuestion(questionId, requester);
     // Same gate as reading: a student cannot warm the cache before answering.
     await this.requireViewable(resolved, requester);
 
