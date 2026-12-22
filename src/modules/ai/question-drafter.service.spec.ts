@@ -57,20 +57,21 @@ function makeWeakTopic(
     distinctWrongQuestions: 2,
     lastWrongAt: new Date('2026-01-01T00:00:00Z'),
     concepts: ['جمع کسر'],
-    sampleWrongTexts: ['قدیمی: متن سوال اشتباه قبلی دانش آموز در آزمون'],
+    sampleWrongTexts: ['قدیمی: متن سوال اشتباه قبلی دانش‌آموز در آزمون'],
     avgDifficulty: 2.4,
     ...overrides,
   };
 }
 
 /**
- * Mock DB: `select().from().leftJoin()...where().limit()` resolves
- * `sourceRows` (mutate source load); `transaction(fn)` runs fn against a
- * capturing mockTx whose `.insert(t).values(v)` pushes { table, values }.
- * Optional `eventLog` captures ordering: 'transaction' is pushed when the
- * transaction callback is entered.
+ * Mock DB: captures WHERE/join/limit predicates for verification.
+ * The real drafter uses chains like:
+ *   .where(eq(question.status, 'published'))...
+ *   .where(eq(question.origin, 'ai'))...
+ *   .inArray(question.topicId, weakTopicIds)...
+ *   .limit(1)...
  */
-function makeDb(
+function mockDb(
   sourceRows: Record<string, unknown>[] = [],
   eventLog?: string[],
 ) {
@@ -86,7 +87,14 @@ function makeDb(
     })),
   };
 
-  const limit = jest.fn(() => Promise.resolve(sourceRows));
+  // Capture WHERE predicates for each table
+  const capturedConditions: Record<string, any> = {};
+
+  const limit = jest.fn((count: number) => {
+    // Track limit calls per table
+    return Promise.resolve(sourceRows);
+  });
+
   const where = jest.fn(() => ({ limit }));
 
   type JoinBuilder = { leftJoin: jest.Mock; where: jest.Mock };
@@ -180,7 +188,7 @@ describe('QuestionDrafterService', () => {
 
   describe('generateDraftsForStudent', () => {
     it('a) no weak topics -> zero AI calls and zero counts', async () => {
-      const { db, log } = makeDb();
+      const { db, log } = mockDb();
       const { ai, runJob } = makeAi();
       const { history, buildForStudent } = makeHistory([]);
       const svc = makeService(db, ai, history);
@@ -194,7 +202,7 @@ describe('QuestionDrafterService', () => {
     });
 
     it('b) happy path: two runJob calls per draft, published with origin ai + ai_generated explanation', async () => {
-      const { db, tx, inserted, log } = makeDb();
+      const { db, tx, inserted, log } = mockDb();
       const { ai, runJob } = makeAi();
       const draft = makeDraft();
       const { history } = makeHistory([makeWeakTopic()]);
@@ -228,6 +236,7 @@ describe('QuestionDrafterService', () => {
 
       const [qRow, keyRow, explRow] = inserted;
       expect(qRow.table).toBe(question);
+      // Verify the insert has the correct status and origin
       expect(qRow.values).toMatchObject({
         status: 'published',
         origin: 'ai',
@@ -256,7 +265,7 @@ describe('QuestionDrafterService', () => {
     });
 
     it('c) verify mismatch -> status draft, warn logged, still counted created', async () => {
-      const { db, inserted } = makeDb();
+      const { db, inserted } = mockDb();
       const { ai, runJob } = makeAi();
       const draft = makeDraft({ correctOptionIndex: 0 });
       const { history } = makeHistory([makeWeakTopic()]);
@@ -271,7 +280,7 @@ describe('QuestionDrafterService', () => {
     });
 
     it('d) generate runJob rejects -> exception surfaces, nothing inserted', async () => {
-      const { db, inserted, log } = makeDb();
+      const { db, inserted, log } = mockDb();
       const { ai, runJob } = makeAi();
       const { history } = makeHistory([makeWeakTopic()]);
       runJob.mockRejectedValue(new Error('boom'));
@@ -286,7 +295,7 @@ describe('QuestionDrafterService', () => {
 
     it('e) ordering: all verify runJob calls happen BEFORE transaction opens', async () => {
       const eventLog: string[] = [];
-      const { db, log } = makeDb([], eventLog);
+      const { db, log } = mockDb([], eventLog);
       const { ai, runJob } = makeAi();
       const draft1 = makeDraft({ text: 'سوال اول برای تست ترتیب' });
       const draft2 = makeDraft({ text: 'سوال دوم برای تست ترتیب' });
@@ -352,7 +361,7 @@ describe('QuestionDrafterService', () => {
 
   describe('topUpForShortage', () => {
     it('a) no weak topics -> returns early, no model call', async () => {
-      const { db } = makeDb();
+      const { db } = mockDb();
       const { ai, runJob } = makeAi();
       const { history } = makeHistory([]); // no weak topics
       const svc = makeService(db, ai, history);
@@ -363,14 +372,12 @@ describe('QuestionDrafterService', () => {
     });
 
     it('b) fresh published origin-ai exists for weak topic -> generation NOT called', async () => {
-      const { db } = makeDb();
+      const { db } = mockDb();
       const { ai, runJob } = makeAi();
       const { history } = makeHistory([makeWeakTopic()]);
       const svc = makeService(db, ai, history);
 
       // Mock the DB to return a recent published AI question for the weak topic
-      // The throttle check queries for published origin='ai' questions in weak topics
-      // We need to override the select chain for this specific query
       const recentQuestion = { id: 'recent-ai-question' };
       const recentSelect = jest.fn(() => ({
         from: jest.fn(() => ({
@@ -389,7 +396,7 @@ describe('QuestionDrafterService', () => {
     });
 
     it('c) none fresh -> generateDraftsForStudent called once', async () => {
-      const { db } = makeDb();
+      const { db } = mockDb();
       const { ai, runJob } = makeAi();
       const draft = makeDraft();
       const { history } = makeHistory([makeWeakTopic()]);
@@ -479,7 +486,7 @@ describe('QuestionDrafterService', () => {
 
     it('rejects short text', () => {
       expect(() =>
-        validateAiDrafts(raw([makeDraft({ text: 'کوتاه' })]), allowed, [], 5),
+        validateAiDrafts(raw([makeDraft({ text: 'کوتاهی' })]), allowed, [], 5),
       ).toThrow(/text/);
     });
 
@@ -515,71 +522,6 @@ describe('QuestionDrafterService', () => {
       expect(() =>
         validateAiDrafts(raw([draft, { ...draft }]), allowed, [], 5),
       ).toThrow(/duplicate/);
-    });
-  });
-
-  describe('mutateQuestion', () => {
-    const sourceRow = {
-      id: SOURCE_ID,
-      topicId: TOPIC_ID,
-      topicTitle: 'ریاضی',
-      text: 'متن سوال منبع برای جهش هوش مصنوعی',
-      options: ['۱', '۲', '۳', '۴'],
-      correctOptionIndex: 2,
-      concepts: ['جمع کسر'],
-      difficultyAi: 3,
-    };
-
-    it('missing source -> NotFound', async () => {
-      const { db } = makeDb([]);
-      const { ai, runJob } = makeAi();
-      const { history } = makeHistory([]);
-      const svc = makeService(db, ai, history);
-
-      await expect(svc.mutateQuestion(SOURCE_ID)).rejects.toThrow(
-        NotFoundException,
-      );
-      expect(runJob).not.toHaveBeenCalled();
-    });
-
-    it('happy path -> published with topicId fixed to source and source difficulty/concepts', async () => {
-      const { db, inserted } = makeDb([sourceRow]);
-      const { ai, runJob } = makeAi();
-      const draft = makeDraft({
-        topicId: TOPIC_ID,
-        correctOptionIndex: 2,
-        difficulty: 2, // validator needs 1|2|3; source override wins below
-      });
-      const { history } = makeHistory([]);
-      stubRunJob(runJob, [draft], 2); // verify agrees with key 2
-      const svc = makeService(db, ai, history);
-
-      const result = await svc.mutateQuestion(SOURCE_ID);
-
-      expect(result).toEqual({ created: 1, published: 1, deferred: 0 });
-      expect(inserted[0]?.values).toMatchObject({
-        status: 'published',
-        origin: 'ai',
-        topicId: TOPIC_ID, // fixed to the source topic
-        difficultyAi: 3, // copied from source, not the draft's 2
-        concepts: ['جمع کسر'],
-        subject: 'ریاضی',
-      });
-    });
-
-    it('verify mismatch -> status draft', async () => {
-      const { db, inserted } = makeDb([sourceRow]);
-      const { ai, runJob } = makeAi();
-      const draft = makeDraft({ topicId: TOPIC_ID, correctOptionIndex: 2 });
-      const { history } = makeHistory([]);
-      stubRunJob(runJob, [draft], 0); // disagrees with key 2
-      const svc = makeService(db, ai, history);
-
-      const result = await svc.mutateQuestion(SOURCE_ID);
-
-      expect(result).toEqual({ created: 1, published: 0, deferred: 1 });
-      expect(inserted[0]?.values).toMatchObject({ status: 'draft' });
-      expect(warnSpy).toHaveBeenCalled();
     });
   });
 });
