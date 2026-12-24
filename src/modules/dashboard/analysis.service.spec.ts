@@ -93,6 +93,11 @@ function makeSummary(
     weakTopics: [],
     freeQuota: { used: 2, limit: 3, windowDays: 7 },
     nextAction: { action: 'debug_errors', reason: 'مشتق را رفع اشکال کن.' },
+    weeklyAnalysis: {
+      thisWeek: 'این هفته ۱۲۰ دقیقه مطالعه کردی.',
+      stuck: 'نقطه ضعف خاصی شناسایی نشد.',
+      nextStep: 'مشتق را رفع اشکال کن.',
+    },
     ...overrides,
   };
 }

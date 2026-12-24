@@ -103,13 +103,13 @@ function makeDb(fixtures: Record<string, Row[][]> = {}) {
 }
 
 function makeStudyService(
-  options: { totalMinutes?: number; recent?: StudyLog[] } = {},
+  options: { totalMinutes?: number; entries?: number; recent?: StudyLog[] } = {},
 ) {
   const summary: WeekSummary = {
     weekStart: new Date('2026-01-05T00:00:00.000Z'),
     weekEnd: new Date('2026-01-12T00:00:00.000Z'),
     totalMinutes: options.totalMinutes ?? 0,
-    entries: 0,
+    entries: options.entries ?? 0,
     perActivity: {},
     perDay: {},
     vagueCount: 0,
@@ -186,6 +186,7 @@ async function buildSummary(
     lastExam?: Row | null;
     weakTopics?: WeakTopicContext[];
     weeklyMinutes?: number;
+    weeklyEntries?: number;
     config?: Row | null;
   } = {},
 ): Promise<DashboardSummary> {
@@ -202,7 +203,10 @@ async function buildSummary(
   if (options.config) fixtures.appConfig = [[options.config]];
 
   const { db } = makeDb(fixtures);
-  const study = makeStudyService({ totalMinutes: options.weeklyMinutes ?? 0 });
+  const study = makeStudyService({
+    totalMinutes: options.weeklyMinutes ?? 0,
+    entries: options.weeklyEntries ?? 0,
+  });
   const history = makeHistoryContext(options.weakTopics ?? []);
   const service = new DashboardService(db, study.service, history.service);
 
@@ -430,5 +434,80 @@ describe('DashboardService', () => {
       makeHistoryContext().service,
     ).getActivity(USER_ID);
     expect(empty).toEqual([]);
+  });
+
+  it('f) weeklyAnalysis describes an active week from study and attempt data', async () => {
+    const summary = await buildSummary({
+      mastery: { mastered: 2, inProgress: 1, due: 0 },
+      responses: 40,
+      attempts: 6,
+      weakTopics: [],
+      weeklyMinutes: 95,
+      weeklyEntries: 4,
+    });
+
+    expect(summary.weeklyAnalysis).toEqual({
+      thisWeek:
+        'این هفته 95 دقیقه در 4 جلسه مطالعه کردی و در 6 آزمون به 40 سؤال پاسخ دادی.',
+      stuck: 'نقطه ضعف خاصی شناسایی نشد.',
+      nextStep: summary.nextAction.reason,
+    });
+    for (const text of Object.values(summary.weeklyAnalysis)) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(text).toMatch(/[\u0600-\u06FF]/);
+    }
+  });
+
+  it('g) weeklyAnalysis reports the top weak topic when one exists', async () => {
+    const summary = await buildSummary({
+      mastery: { mastered: 2, inProgress: 1, due: 0 },
+      responses: 8,
+      attempts: 2,
+      weakTopics: [weakTopic('مشتق', 5)],
+      weeklyMinutes: 30,
+      weeklyEntries: 1,
+    });
+
+    expect(summary.nextAction.action).toBe('debug_errors');
+    expect(summary.weeklyAnalysis.stuck).toBe(
+      'بیشترین خطای تو در مبحث «مشتق» است.',
+    );
+    expect(summary.weeklyAnalysis.nextStep).toBe(summary.nextAction.reason);
+    expect(summary.weeklyAnalysis.nextStep).toContain('مشتق');
+  });
+
+  it('h) weeklyAnalysis reports due reviews when there are no weak topics', async () => {
+    const summary = await buildSummary({
+      mastery: { mastered: 2, inProgress: 3, due: 2 },
+      responses: 8,
+      attempts: 2,
+      weakTopics: [],
+      weeklyMinutes: 30,
+      weeklyEntries: 1,
+    });
+
+    expect(summary.nextAction.action).toBe('due_review');
+    expect(summary.weeklyAnalysis.stuck).toBe(
+      '2 سؤال موعد مرورش رسیده است.',
+    );
+    expect(summary.weeklyAnalysis.nextStep).toBe(summary.nextAction.reason);
+    expect(summary.weeklyAnalysis.nextStep).toContain('2 سؤال');
+  });
+
+  it('i) weeklyAnalysis handles the empty newcomer state without AI', async () => {
+    const summary = await buildSummary({});
+
+    expect(summary.weeklyAnalysis.thisWeek).toBe(
+      'این هفته هنوز مطالعه یا آزمونی ثبت نکرده‌ای؛ با یک جلسه کوتاه شروع کن.',
+    );
+    expect(summary.weeklyAnalysis.stuck).toBe(
+      'نقطه ضعف خاصی شناسایی نشد.',
+    );
+    expect(summary.weeklyAnalysis.nextStep).toBe(summary.nextAction.reason);
+    expect(summary.nextAction.action).toBe('diagnostic');
+    for (const text of Object.values(summary.weeklyAnalysis)) {
+      expect(typeof text).toBe('string');
+      expect(text.length).toBeGreaterThan(0);
+    }
   });
 });

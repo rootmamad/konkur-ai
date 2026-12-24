@@ -41,6 +41,16 @@ export interface NextAction {
   reason: string;
 }
 
+/** Rule-based three-sentence Persian weekly head card (spec §3.3). */
+export interface WeeklyAnalysis {
+  /** این هفته چه کردی */
+  thisWeek: string;
+  /** کجا گیر داری */
+  stuck: string;
+  /** قدم بعدی */
+  nextStep: string;
+}
+
 export interface DashboardSummary {
   masteredCount: number;
   inProgressCount: number;
@@ -50,6 +60,7 @@ export interface DashboardSummary {
   weakTopics: WeakTopicContext[];
   freeQuota: { used: number; limit: number; windowDays: number };
   nextAction: NextAction;
+  weeklyAnalysis: WeeklyAnalysis;
 }
 
 /** One UTC day of the trend chart. */
@@ -167,6 +178,23 @@ export class DashboardService {
     const history = await this.historyContext.buildForStudent(studentId);
     const weakTopics = history.weakTopics.slice(0, SUMMARY_WEAK_TOPICS);
 
+    const nextAction = this.decideNextAction({
+      hasMasteryRows: masteredCount + inProgressCount > 0,
+      answeredCount,
+      dueCount,
+      weakTopics,
+    });
+
+    const weeklyAnalysis = this.buildWeeklyAnalysis({
+      totalMinutes: week.totalMinutes,
+      entries: week.entries,
+      attempts: totalAttempts,
+      answered: answeredCount,
+      weakTopics,
+      dueCount,
+      nextAction,
+    });
+
     return {
       masteredCount,
       inProgressCount,
@@ -179,12 +207,8 @@ export class DashboardService {
         limit: freeQuotaLimit,
         windowDays: QUOTA_WINDOW_DAYS,
       },
-      nextAction: this.decideNextAction({
-        hasMasteryRows: masteredCount + inProgressCount > 0,
-        answeredCount,
-        dueCount,
-        weakTopics,
-      }),
+      nextAction,
+      weeklyAnalysis,
     };
   }
 
@@ -298,6 +322,46 @@ export class DashboardService {
   }
 
   // ---------- helpers ----------
+
+  /**
+   * Build the rule-based three-sentence weekly analysis (spec §3.3).
+   * Pure and deterministic: no AI call and no writes.
+   */
+  private buildWeeklyAnalysis(input: {
+    totalMinutes: number;
+    entries: number;
+    attempts: number;
+    answered: number;
+    weakTopics: WeakTopicContext[];
+    dueCount: number;
+    nextAction: NextAction;
+  }): WeeklyAnalysis {
+    let thisWeek: string;
+    if (input.entries === 0 && input.totalMinutes === 0) {
+      thisWeek =
+        input.attempts === 0 && input.answered === 0
+          ? 'این هفته هنوز مطالعه یا آزمونی ثبت نکرده‌ای؛ با یک جلسه کوتاه شروع کن.'
+          : `این هفته مطالعه‌ای ثبت نکرده‌ای، اما در ${input.attempts} آزمون به ${input.answered} سؤال پاسخ دادی.`;
+    } else {
+      thisWeek = `این هفته ${input.totalMinutes} دقیقه در ${input.entries} جلسه مطالعه کردی و در ${input.attempts} آزمون به ${input.answered} سؤال پاسخ دادی.`;
+    }
+
+    let stuck: string;
+    if (input.weakTopics.length > 0) {
+      const title = input.weakTopics[0].topicTitle ?? 'ضعیف‌ترین مبحث';
+      stuck = `بیشترین خطای تو در مبحث «${title}» است.`;
+    } else if (input.dueCount > 0) {
+      stuck = `${input.dueCount} سؤال موعد مرورش رسیده است.`;
+    } else {
+      stuck = 'نقطه ضعف خاصی شناسایی نشد.';
+    }
+
+    return {
+      thisWeek,
+      stuck,
+      nextStep: input.nextAction.reason,
+    };
+  }
 
   private decideNextAction(input: {
     hasMasteryRows: boolean;
