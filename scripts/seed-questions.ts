@@ -1,5 +1,5 @@
 /**
- * DISABLED — the old Mongoose seed cannot run: Mongoose is removed.
+ * DISABLED — the old seed cannot run after the database migration.
  * The rewrite step will add a Drizzle-based seed against
  * question + answer_key + explanation tables.
  * This stub keeps `nest build` (which compiles scripts/) green.

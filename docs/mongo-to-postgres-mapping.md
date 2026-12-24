@@ -1,12 +1,12 @@
-# MongoDB to PostgreSQL mapping (spec task 13.1)
+# Legacy database to PostgreSQL mapping (spec task 13.1)
 
-Source: current Mongoose models. Target: Drizzle schema in `src/db/schema/`.
-IDs move from Mongo ObjectId to UUID primary keys. No data migration:
+Source: legacy models. Target: Drizzle schema in `src/db/schema/`.
+IDs move from legacy IDs to UUID primary keys. No data migration:
 the team confirmed current data is disposable, so this is a fresh schema.
 
 ## 1. User (`src/modules/users/schemas/user.schema.ts`)
 
-| Mongo field | Target | Notes |
+| Legacy field | Target | Notes |
 | --- | --- | --- |
 | `_id` | `account.id` (new UUID) | Old ObjectIds are not reused |
 | `nationalId` (unique) | dev-only credential hashed into `account.password_hash` (never stored in plain text) | Spec section 2: national-code login stays for dev only |
@@ -24,7 +24,7 @@ A user that is also an advisor additionally gets `advisor` + `advisor_student`.
 
 ## 2. Question (`src/modules/questions/schemas/question.schema.ts`)
 
-| Mongo field | Target | Notes |
+| Legacy field | Target | Notes |
 | --- | --- | --- |
 | `_id` | `question.id` (new UUID) | Plus integer `version`, starting at 1 |
 | `text` | `question.text` | Raw text kept; ordered blocks go to `content_blocks` |
@@ -37,7 +37,7 @@ A user that is also an advisor additionally gets `advisor` + `advisor_student`.
 
 ## 3. ExamAttempt (`src/modules/exams/exam-attempt.schema.ts`)
 
-| Mongo field | Target | Notes |
+| Legacy field | Target | Notes |
 | --- | --- | --- |
 | `_id` | `attempt.id` (new UUID) | |
 | `userId` | `attempt.student_id` via `student.account_id` lookup | |
@@ -52,7 +52,7 @@ A user that is also an advisor additionally gets `advisor` + `advisor_student`.
 
 New: `exam_template` (the 7 quiz kinds + diagnostic + 2 sims) and
 `exam_instance` (frozen question order + settings snapshot) have no
-Mongo equivalent; they are new per spec sections 3.5 and 5.
+legacy equivalent; they are new per spec sections 3.5 and 5.
 
 ## 4. Auth behavior (unchanged in step 1)
 
