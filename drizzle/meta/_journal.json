@@ -71,6 +71,13 @@
       "when": 1797842894726,
       "tag": "0009_amazing_squirrel_girl",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798159908828,
+      "tag": "0010_gifted_jocasta",
+      "breakpoints": true
     }
   ]
 }

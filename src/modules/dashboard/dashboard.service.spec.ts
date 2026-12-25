@@ -103,7 +103,11 @@ function makeDb(fixtures: Record<string, Row[][]> = {}) {
 }
 
 function makeStudyService(
-  options: { totalMinutes?: number; entries?: number; recent?: StudyLog[] } = {},
+  options: {
+    totalMinutes?: number;
+    entries?: number;
+    recent?: StudyLog[];
+  } = {},
 ) {
   const summary: WeekSummary = {
     weekStart: new Date('2026-01-05T00:00:00.000Z'),
@@ -487,9 +491,7 @@ describe('DashboardService', () => {
     });
 
     expect(summary.nextAction.action).toBe('due_review');
-    expect(summary.weeklyAnalysis.stuck).toBe(
-      '2 سؤال موعد مرورش رسیده است.',
-    );
+    expect(summary.weeklyAnalysis.stuck).toBe('2 سؤال موعد مرورش رسیده است.');
     expect(summary.weeklyAnalysis.nextStep).toBe(summary.nextAction.reason);
     expect(summary.weeklyAnalysis.nextStep).toContain('2 سؤال');
   });
@@ -500,9 +502,7 @@ describe('DashboardService', () => {
     expect(summary.weeklyAnalysis.thisWeek).toBe(
       'این هفته هنوز مطالعه یا آزمونی ثبت نکرده‌ای؛ با یک جلسه کوتاه شروع کن.',
     );
-    expect(summary.weeklyAnalysis.stuck).toBe(
-      'نقطه ضعف خاصی شناسایی نشد.',
-    );
+    expect(summary.weeklyAnalysis.stuck).toBe('نقطه ضعف خاصی شناسایی نشد.');
     expect(summary.weeklyAnalysis.nextStep).toBe(summary.nextAction.reason);
     expect(summary.nextAction.action).toBe('diagnostic');
     for (const text of Object.values(summary.weeklyAnalysis)) {

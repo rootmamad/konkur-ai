@@ -6,6 +6,7 @@ import { pgEnum, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
  * (email or phone) and nothing is sent by email — the admin reads the list.
  */
 export const ticketStatus = pgEnum('ticket_status', ['open', 'resolved']);
+export type TicketStatus = (typeof ticketStatus.enumValues)[number];
 
 export const supportTicket = pgTable('support_ticket', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -16,6 +17,12 @@ export const supportTicket = pgTable('support_ticket', {
   /** Ticket body, 1..2000. */
   message: text('message').notNull(),
   status: ticketStatus('status').notNull().default('open'),
+  /** Admin reply body; null until an admin responds (spec 3.8). */
+  reply: text('reply'),
+  /** Server time the admin reply was written (spec 3.8). */
+  repliedAt: timestamp('replied_at', { withTimezone: true }),
+  /** Self-reported admin name/handle who wrote the reply (spec 3.8). */
+  repliedBy: text('replied_by'),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()
     .defaultNow(),

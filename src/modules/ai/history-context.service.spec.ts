@@ -72,9 +72,15 @@ function mockDb(rows: WeakRow[] = []): {
   const whereMock = jest.fn((condition: any) => {
     if (condition) {
       captured.whereSql = (condition.sql || String(condition) || '').toString();
-      captured.hasStudentId = captured.whereSql.includes('studentId') || captured.whereSql.includes('attempt.studentId');
-      captured.hasIsCorrect = captured.whereSql.includes('isCorrect') || captured.whereSql.includes('response.isCorrect');
-      captured.hasThirtyDays = captured.whereSql.includes('30 days') || captured.whereSql.includes('interval');
+      captured.hasStudentId =
+        captured.whereSql.includes('studentId') ||
+        captured.whereSql.includes('attempt.studentId');
+      captured.hasIsCorrect =
+        captured.whereSql.includes('isCorrect') ||
+        captured.whereSql.includes('response.isCorrect');
+      captured.hasThirtyDays =
+        captured.whereSql.includes('30 days') ||
+        captured.whereSql.includes('interval');
       captured.hasNotExists = captured.whereSql.includes('NOT EXISTS');
     }
     return { orderBy: jest.fn(() => Promise.resolve(rows)) };
@@ -107,8 +113,18 @@ function mockDb(rows: WeakRow[] = []): {
     log: {
       select: selectMock,
       from: selectMock.mock.results[0]?.value?.from || selectMock,
-      where: selectMock.mock.results[0]?.value?.from()?.innerJoin?.()?.innerJoin?.()?.leftJoin?.()?.where || selectMock,
-      orderBy: selectMock.mock.results[0]?.value?.from()?.innerJoin?.()?.innerJoin?.()?.leftJoin?.()?.where || selectMock,
+      where:
+        selectMock.mock.results[0]?.value
+          ?.from()
+          ?.innerJoin?.()
+          ?.innerJoin?.()
+          ?.leftJoin?.()?.where || selectMock,
+      orderBy:
+        selectMock.mock.results[0]?.value
+          ?.from()
+          ?.innerJoin?.()
+          ?.innerJoin?.()
+          ?.leftJoin?.()?.where || selectMock,
     },
     captured,
   };

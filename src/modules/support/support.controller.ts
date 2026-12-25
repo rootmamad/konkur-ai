@@ -22,7 +22,9 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole } from '../users/enums/user-role.enum';
+import type { TicketStatus } from '../../db/schema/support-ticket';
 import { CreateSupportTicketDto } from './dto/create-support-ticket.dto';
+import { ReplyTicketDto } from './dto/reply-ticket.dto';
 import { MAX_TICKET_LIMIT, SupportService } from './support.service';
 
 /**
@@ -54,10 +56,37 @@ export class SupportController {
     required: false,
     description: `Page size (default 20, max ${MAX_TICKET_LIMIT})`,
   })
-  list(@Query('limit') limit?: string) {
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    enum: ['open', 'resolved'],
+    description: 'Only tickets in this status (all when omitted)',
+  })
+  list(@Query('limit') limit?: string, @Query('status') status?: string) {
     return this.supportService.listTickets(
       limit === undefined ? undefined : parseLimit(limit),
+      status === undefined ? undefined : parseStatus(status),
     );
+  }
+
+  @Get('admin/support-tickets/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Single ticket detail (404 when unknown)' })
+  detail(@Param('id', ParseUUIDPipe) id: string) {
+    return this.supportService.getTicket(id);
+  }
+
+  @Post('admin/support-tickets/:id/reply')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Write the admin reply on a ticket (404 when unknown)',
+  })
+  reply(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ReplyTicketDto) {
+    return this.supportService.replyTicket(id, dto);
   }
 
   @Patch('admin/support-tickets/:id/resolve')
@@ -77,4 +106,12 @@ function parseLimit(raw: string): number {
     throw new BadRequestException('limit must be a positive integer');
   }
   return parsed;
+}
+
+/** `status` must be one of the ticket statuses; anything else is a 400. */
+function parseStatus(raw: string): TicketStatus {
+  if (raw === 'open' || raw === 'resolved') {
+    return raw;
+  }
+  throw new BadRequestException('status must be open or resolved');
 }

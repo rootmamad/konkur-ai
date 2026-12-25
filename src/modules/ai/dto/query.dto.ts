@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsInt, IsOptional, Max } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsEnum, IsInt, IsOptional, Max, Min } from 'class-validator';
 
 export const DraftStatusValues = ['draft', 'published'] as const;
 export type DraftStatus = (typeof DraftStatusValues)[number];
@@ -22,8 +23,10 @@ export class QueryDraftsDto {
     maximum: 50,
     required: false,
   })
-  @IsInt()
-  @Max(50)
   @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(50)
   limit?: number;
 }

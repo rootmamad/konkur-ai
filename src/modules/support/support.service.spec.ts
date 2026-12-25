@@ -15,10 +15,14 @@ type Row = Record<string, unknown>;
 interface MakeDbOptions {
   /** Row yielded by INSERT ... RETURNING. */
   insertRows?: Row[];
-  /** Rows yielded by the admin list query. */
+  /** Rows yielded by the admin list query (the chain WITH orderBy). */
   listRows?: Row[];
-  /** Row yielded by UPDATE ... RETURNING (empty = unknown id). */
+  /** Row yielded by the single-ticket detail query (the chain WITHOUT orderBy). */
+  detailRows?: Row[];
+  /** Row yielded by UPDATE ... RETURNING for resolve (empty = unknown id). */
   resolveRows?: Row[];
+  /** Row yielded by UPDATE ... RETURNING for reply (empty = unknown id). */
+  replyRows?: Row[];
 }
 
 /**
@@ -43,22 +47,38 @@ function makeDb(options: MakeDbOptions = {}) {
         return { returning: () => Promise.resolve(options.insertRows ?? []) };
       },
     }),
-    select: () => ({
-      from: (table: unknown) => {
-        listChain.fromTable = table;
-        const chain = {
-          orderBy: (...orderBy: SQL[]) => {
-            listChain.orderBy = orderBy;
-            return chain;
-          },
-          limit: (limit: number) => {
-            listChain.limit = limit;
-            return Promise.resolve(options.listRows ?? []);
-          },
-        };
-        return chain;
-      },
-    }),
+    select: () => {
+      let table: unknown = null;
+      const chain = {
+        from: (t: unknown) => {
+          table = t;
+          listChain.fromTable = t;
+          return chain;
+        },
+        where: (condition: SQL | undefined) => {
+          // Mirrors Drizzle: `.where(undefined)` emits no SQL condition.
+          if (condition !== undefined) {
+            conditions.push({ table, condition });
+          }
+          return chain;
+        },
+        orderBy: (...orderBy: SQL[]) => {
+          listChain.orderBy = orderBy;
+          return chain;
+        },
+        limit: (limit: number) => {
+          listChain.limit = limit;
+          // List queries always orderBy (newest first); the detail query does
+          // not — that is how the fake tells the two shapes apart.
+          const rows =
+            listChain.orderBy.length > 0
+              ? (options.listRows ?? [])
+              : (options.detailRows ?? []);
+          return Promise.resolve(rows);
+        },
+      };
+      return chain;
+    },
     update: (table: unknown) => ({
       set: (values: Row) => {
         updateCalls.push({ table, values });
@@ -66,7 +86,8 @@ function makeDb(options: MakeDbOptions = {}) {
           where: (condition: SQL) => {
             conditions.push({ table, condition });
             return {
-              returning: () => Promise.resolve(options.resolveRows ?? []),
+              returning: () =>
+                Promise.resolve(options.replyRows ?? options.resolveRows ?? []),
             };
           },
         };
@@ -180,5 +201,116 @@ describe('SupportService.resolveTicket', () => {
     await expect(service.resolveTicket(TICKET_ID)).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+});
+
+describe('SupportService.getTicket', () => {
+  it('returns the single ticket by its exact id', async () => {
+    const ticket = { id: TICKET_ID, status: 'open' };
+    const { service, log } = build({ detailRows: [ticket] });
+
+    const result = await service.getTicket(TICKET_ID);
+
+    expect(result).toEqual(ticket);
+    expect(log.listChain.fromTable).toBe(supportTicket);
+    expect(log.listChain.limit).toBe(1);
+    const { sql: text, params } = dialect.sqlToQuery(
+      log.conditions[0].condition,
+    );
+    expect(text).toContain('"support_ticket"."id" =');
+    expect(params).toEqual([TICKET_ID]);
+  });
+
+  it('throws 404 when the id matches no ticket', async () => {
+    const { service } = build({ detailRows: [] });
+
+    await expect(service.getTicket(TICKET_ID)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+});
+
+describe('SupportService.listTickets with a status filter', () => {
+  it("narrows the inbox to 'open' tickets", async () => {
+    const rows = [{ id: TICKET_ID, status: 'open' }];
+    const { service, log } = build({ listRows: rows });
+
+    const tickets = await service.listTickets(undefined, 'open');
+
+    expect(tickets).toEqual(rows);
+    expect(log.listChain.limit).toBe(20);
+    const { sql: text, params } = dialect.sqlToQuery(
+      log.conditions[0].condition,
+    );
+    expect(text).toContain('"support_ticket"."status" =');
+    expect(params).toEqual(['open']);
+  });
+
+  it("narrows the inbox to 'resolved' tickets", async () => {
+    const rows = [{ id: TICKET_ID, status: 'resolved' }];
+    const { service, log } = build({ listRows: rows });
+
+    const tickets = await service.listTickets(undefined, 'resolved');
+
+    expect(tickets).toEqual(rows);
+    const { sql: text, params } = dialect.sqlToQuery(
+      log.conditions[0].condition,
+    );
+    expect(text).toContain('"support_ticket"."status" =');
+    expect(params).toEqual(['resolved']);
+  });
+
+  it('still newest-first and bounded when a status narrows the page', async () => {
+    const rows = [{ id: TICKET_ID, status: 'open' }];
+    const { service, log } = build({ listRows: rows });
+
+    await service.listTickets(5, 'open');
+
+    expect(log.listChain.limit).toBe(5);
+    const { sql: text } = dialect.sqlToQuery(log.listChain.orderBy[0]);
+    expect(text).toContain('"support_ticket"."created_at" desc');
+  });
+});
+
+describe('SupportService.replyTicket', () => {
+  it('writes reply, server repliedAt and repliedBy, and returns it', async () => {
+    const updated = {
+      id: TICKET_ID,
+      status: 'open',
+      reply: 'مشکل بررسی شد، به‌زودی حل می‌شود.',
+      repliedAt: new Date(),
+      repliedBy: 'admin',
+    };
+    const { service, log } = build({ replyRows: [updated] });
+
+    const ticket = await service.replyTicket(TICKET_ID, {
+      reply: 'مشکل بررسی شد، به‌زودی حل می‌شود.',
+      repliedBy: 'admin',
+    });
+
+    expect(ticket).toEqual(updated);
+    expect(log.updateCalls).toHaveLength(1);
+    expect(log.updateCalls[0].table).toBe(supportTicket);
+    expect(log.updateCalls[0].values.reply).toBe(
+      'مشکل بررسی شد، به‌زودی حل می‌شود.',
+    );
+    expect(log.updateCalls[0].values.repliedBy).toBe('admin');
+    // Server clock is authoritative, not a client-supplied timestamp.
+    expect(log.updateCalls[0].values.repliedAt).toBeInstanceOf(Date);
+    // A reply never flips the status — resolution stays a separate step.
+    expect(log.updateCalls[0].values).not.toHaveProperty('status');
+    const { sql: text, params } = dialect.sqlToQuery(
+      log.conditions[0].condition,
+    );
+    expect(text).toContain('"support_ticket"."id" =');
+    expect(params).toEqual([TICKET_ID]);
+  });
+
+  it('throws 404 when the id matches no ticket', async () => {
+    const { service } = build({ replyRows: [] });
+
+    await expect(
+      service.replyTicket(TICKET_ID, { reply: 'x', repliedBy: 'admin' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 });

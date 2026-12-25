@@ -82,7 +82,10 @@ describe('StudyController — delegation', () => {
       .mockResolvedValue({ id: 'entry-chat', source: 'chat' });
     const extractPreview = jest
       .fn<Promise<unknown>, [string, string]>()
-      .mockResolvedValue({ preview: { lesson: 'ریاضی', minutes: 45 } });
+      .mockResolvedValue({
+        preview: { lesson: 'ریاضی', minutes: 45, confidence: 90 },
+        action: 'confirm_one_tap',
+      });
     const controller = new StudyController(
       { createStudyEntry, createStudyEntryFromChat } as never,
       {} as never,
@@ -108,8 +111,53 @@ describe('StudyController — delegation', () => {
       USER_ID,
       'امروز ۴۵ دقیقه مشتق خوندم',
     );
-    expect(result).toEqual({ preview: { lesson: 'ریاضی', minutes: 45 } });
+    expect(result).toEqual({
+      preview: { lesson: 'ریاضی', minutes: 45, confidence: 90 },
+      action: 'confirm_one_tap',
+    });
   });
+
+  it.each([
+    {
+      tier: 'ignore',
+      response: { preview: null, action: 'ignore' },
+    },
+    {
+      tier: 'confirm',
+      response: {
+        preview: { lesson: 'ریاضی', minutes: 45, confidence: 65 },
+        action: 'confirm',
+        uncertainFields: ['minutes'],
+      },
+    },
+    {
+      tier: 'confirm_one_tap',
+      response: {
+        preview: { lesson: 'ریاضی', minutes: 45, confidence: 90 },
+        action: 'confirm_one_tap',
+      },
+    },
+  ])(
+    'extract-preview returns the $tier contract and never triggers a save',
+    async ({ response }) => {
+      const {
+        controller,
+        extractPreview,
+        createStudyEntryFromChat,
+        createStudyEntry,
+      } = build();
+      extractPreview.mockResolvedValue(response);
+
+      const dto = new ExtractPreviewDto();
+      dto.text = 'امروز ۴۵ دقیقه مشتق خوندم';
+
+      const result = await controller.extractPreview(user, dto);
+
+      expect(result).toEqual(response);
+      expect(createStudyEntryFromChat).not.toHaveBeenCalled();
+      expect(createStudyEntry).not.toHaveBeenCalled();
+    },
+  );
 
   it('entries/from-chat confirms through the dedicated chat source path', async () => {
     const { controller, createStudyEntryFromChat, createStudyEntry } = build();
@@ -122,6 +170,7 @@ describe('StudyController — delegation', () => {
     const result = await controller.createEntryFromChat(user, dto);
 
     expect(createStudyEntryFromChat).toHaveBeenCalledWith(USER_ID, dto);
+    expect(createStudyEntryFromChat).toHaveBeenCalledTimes(1);
     expect(createStudyEntry).not.toHaveBeenCalled();
     expect(result).toEqual({ id: 'entry-chat', source: 'chat' });
   });

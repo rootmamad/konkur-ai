@@ -38,12 +38,12 @@ function makeAi(raw?: string | Error) {
 
 describe('parseStudyExtract — DTO-exact validation', () => {
   const GOOD =
-    '{"lesson":"ریاضی — مشتق","topic":"قاعده زنجیره‌ای","activity":"learning","minutes":45,"exerciseCount":10,"feeling":"vague","note":"تمرین ۳ را نتوانستم","uncertain":true}';
+    '{"lesson":"ریاضی — مشتق","topic":"قاعده زنجیره‌ای","activity":"learning","minutes":45,"exerciseCount":10,"feeling":"vague","note":"تمرین ۳ را نتوانستم","uncertain":true,"confidence":60,"uncertainFields":["minutes","note"]}';
 
-  it('accepts a full record, trims text, and keeps the uncertain flag', () => {
+  it('accepts a full record, trims text, and keeps uncertain/confidence/fields', () => {
     expect(
       parseStudyExtract(
-        '{"lesson":"  ریاضی — مشتق  ","activity":"learning","minutes":45,"topic":"  قاعده زنجیره‌ای  ","exerciseCount":10,"feeling":"vague","note":"  تمری ن  ","uncertain":true}',
+        '{"lesson":"  ریاضی — مشتق  ","activity":"learning","minutes":45,"topic":"  قاعده زنجیره‌ای  ","exerciseCount":10,"feeling":"vague","note":"  تمری ن  ","uncertain":true,"confidence":60,"uncertainFields":["minutes","note"]}',
       ),
     ).toEqual({
       lesson: 'ریاضی — مشتق',
@@ -54,19 +54,22 @@ describe('parseStudyExtract — DTO-exact validation', () => {
       feeling: 'vague',
       note: 'تمری ن',
       uncertain: true,
+      confidence: 60,
+      uncertainFields: ['minutes', 'note'],
     });
   });
 
   it('omits absent optionals instead of writing nulls', () => {
     expect(
       parseStudyExtract(
-        '{"lesson":"زیست","activity":"review","minutes":20,"uncertain":false}',
+        '{"lesson":"زیست","activity":"review","minutes":20,"uncertain":false,"confidence":90}',
       ),
     ).toEqual({
       lesson: 'زیست',
       activity: 'review',
       minutes: 20,
       uncertain: false,
+      confidence: 90,
     });
   });
 
@@ -74,60 +77,110 @@ describe('parseStudyExtract — DTO-exact validation', () => {
     expect(parseStudyExtract(GOOD).lesson).toBe('ریاضی — مشتق');
   });
 
+  it.each([0, 50, 51, 80, 81, 100])(
+    'accepts valid confidence %i',
+    (confidence) => {
+      const raw = `{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":false,"confidence":${confidence}}`;
+      expect(parseStudyExtract(raw).confidence).toBe(confidence);
+    },
+  );
+
+  it.each([
+    [
+      'missing confidence',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":false}',
+    ],
+    [
+      'fractional confidence',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":false,"confidence":50.5}',
+    ],
+    [
+      'string confidence',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":false,"confidence":"50"}',
+    ],
+    [
+      'negative confidence',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":false,"confidence":-1}',
+    ],
+    [
+      'confidence above 100',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":false,"confidence":101}',
+    ],
+  ])('rejects %s', (_name, raw) => {
+    expect(() => parseStudyExtract(raw)).toThrow();
+  });
+
+  it.each([
+    [
+      'non-array uncertainFields',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":true,"confidence":60,"uncertainFields":"minutes"}',
+    ],
+    [
+      'unknown uncertainFields entry',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":true,"confidence":60,"uncertainFields":["total"]}',
+    ],
+    [
+      'non-string uncertainFields entry',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":true,"confidence":60,"uncertainFields":[3]}',
+    ],
+  ])('rejects %s', (_name, raw) => {
+    expect(() => parseStudyExtract(raw)).toThrow();
+  });
+
   it.each([
     ['non-JSON', 'یک رکورد'],
     ['non-object JSON', '[]'],
     [
       'empty lesson',
-      '{"lesson":"   ","activity":"learning","minutes":45,"uncertain":false}',
+      '{"lesson":"   ","activity":"learning","minutes":45,"uncertain":false,"confidence":90}',
     ],
     [
       'missing lesson',
-      '{"activity":"learning","minutes":45,"uncertain":false}',
+      '{"activity":"learning","minutes":45,"uncertain":false,"confidence":90}',
     ],
     [
       'oversized lesson',
-      `{"lesson":"${'ل'.repeat(201)}","activity":"learning","minutes":45,"uncertain":false}`,
+      `{"lesson":"${'ل'.repeat(201)}","activity":"learning","minutes":45,"uncertain":false,"confidence":90}`,
     ],
     [
       'unknown activity',
-      '{"lesson":"ریاضی","activity":"gym","minutes":45,"uncertain":false}',
+      '{"lesson":"ریاضی","activity":"gym","minutes":45,"uncertain":false,"confidence":90}',
     ],
     [
       'minutes 0',
-      '{"lesson":"ریاضی","activity":"learning","minutes":0,"uncertain":false}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":0,"uncertain":false,"confidence":90}',
     ],
     [
       'minutes 601',
-      '{"lesson":"ریاضی","activity":"learning","minutes":601,"uncertain":false}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":601,"uncertain":false,"confidence":90}',
     ],
     [
       'fractional minutes',
-      '{"lesson":"ریاضی","activity":"learning","minutes":30.5,"uncertain":false}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":30.5,"uncertain":false,"confidence":90}',
     ],
     [
       'string minutes',
-      '{"lesson":"ریاضی","activity":"learning","minutes":"45","uncertain":false}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":"45","uncertain":false,"confidence":90}',
     ],
     [
       'exerciseCount above 10000',
-      '{"lesson":"ریاضی","activity":"exercise","minutes":45,"exerciseCount":10001,"uncertain":false}',
+      '{"lesson":"ریاضی","activity":"exercise","minutes":45,"exerciseCount":10001,"uncertain":false,"confidence":90}',
     ],
     [
       'unknown feeling',
-      '{"lesson":"ریاضی","activity":"learning","minutes":45,"feeling":"tired","uncertain":false}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"feeling":"tired","uncertain":false,"confidence":90}',
     ],
     [
       'oversized note',
-      `{"lesson":"ریاضی","activity":"learning","minutes":45,"note":"${'ن'.repeat(1001)}","uncertain":false}`,
+      `{"lesson":"ریاضی","activity":"learning","minutes":45,"note":"${'ن'.repeat(1001)}","uncertain":false,"confidence":90}`,
     ],
     [
       'missing uncertain',
-      '{"lesson":"ریاضی","activity":"learning","minutes":45}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"confidence":90}',
     ],
     [
       'non-boolean uncertain',
-      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":"no"}',
+      '{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":"no","confidence":90}',
     ],
   ])('rejects %s', (_name, raw) => {
     expect(() => parseStudyExtract(raw)).toThrow();
@@ -136,9 +189,9 @@ describe('parseStudyExtract — DTO-exact validation', () => {
 
 describe('StudyExtractService.extractPreview (spec 3.6 path 1)', () => {
   const GOOD =
-    '{"lesson":"ریاضی — مشتق","activity":"learning","minutes":45,"exerciseCount":10,"feeling":"vague","note":"تمرین ۳ را نتوانستم","uncertain":false}';
+    '{"lesson":"ریاضی — مشتق","activity":"learning","minutes":45,"exerciseCount":10,"feeling":"vague","note":"تمرین ۳ را نتوانستم","uncertain":false,"confidence":90,"uncertainFields":[]}';
 
-  it('returns the preview and the prompt carries clauses, enums, rules, and the text', async () => {
+  it('returns the one-tap preview and the prompt carries clauses, enums, rules, and the text', async () => {
     const { service: aiService, runJob } = makeAi(GOOD);
     const service = new StudyExtractService(aiService);
 
@@ -153,7 +206,9 @@ describe('StudyExtractService.extractPreview (spec 3.6 path 1)', () => {
         feeling: 'vague',
         note: 'تمرین ۳ را نتوانستم',
         uncertain: false,
+        confidence: 90,
       },
+      action: 'confirm_one_tap',
     });
 
     expect(runJob).toHaveBeenCalledTimes(1);
@@ -174,8 +229,57 @@ describe('StudyExtractService.extractPreview (spec 3.6 path 1)', () => {
     expect(input.prompt).toContain('حداکثر 200 نویسه');
     expect(input.prompt).toContain('حداکثر 1000 نویسه');
     expect(input.prompt).toContain('بین 1 تا 600');
+    expect(input.prompt).toContain('confidence');
+    expect(input.prompt).toContain('uncertainFields');
+    expect(input.prompt).toContain('میزان اطمینان استخراج');
     expect(input.prompt).toContain(STUDENT_TEXT);
   });
+
+  it.each([
+    { confidence: 0, action: 'ignore' },
+    { confidence: 50, action: 'ignore' },
+    { confidence: 51, action: 'confirm' },
+    { confidence: 80, action: 'confirm' },
+    { confidence: 81, action: 'confirm_one_tap' },
+    { confidence: 100, action: 'confirm_one_tap' },
+  ])(
+    'maps confidence $confidence to action $action without saving',
+    async ({ confidence, action }) => {
+      const raw = `{"lesson":"ریاضی","activity":"learning","minutes":45,"uncertain":${confidence <= 80},"confidence":${confidence},"uncertainFields":["minutes"]}`;
+      const { service: aiService, runJob } = makeAi(raw);
+      const service = new StudyExtractService(aiService);
+
+      const result = await service.extractPreview(USER_ID, STUDENT_TEXT);
+
+      expect(runJob).toHaveBeenCalledTimes(1);
+      if ('notice' in result) {
+        throw new Error('unexpected ai_unavailable result');
+      }
+      expect(result.action).toBe(action);
+      if (action === 'ignore') {
+        expect(result).toEqual({ preview: null, action: 'ignore' });
+      } else {
+        expect(result.preview).not.toBeNull();
+        expect(result.preview).toMatchObject({
+          lesson: 'ریاضی',
+          minutes: 45,
+          confidence,
+        });
+        if (action === 'confirm') {
+          expect(result).toMatchObject({
+            action: 'confirm',
+            uncertainFields: ['minutes'],
+          });
+        } else {
+          expect(result).toEqual({
+            preview: expect.objectContaining({ confidence }),
+            action: 'confirm_one_tap',
+          });
+          expect('uncertainFields' in result).toBe(false);
+        }
+      }
+    },
+  );
 
   it('persists nothing — the extract service has no database dependency', () => {
     // The class cannot write: its constructor takes only AIService and no
@@ -210,6 +314,9 @@ describe('buildStudyExtractPrompt — pure contract', () => {
     expect(prompt).toContain('هیچ فیلدی غیر از فیلدهای بالا نساز');
     expect(prompt).toContain('مجموع دقیقه‌ها');
     expect(prompt).toContain('"uncertain":false');
+    expect(prompt).toContain('"confidence"');
+    expect(prompt).toContain('"uncertainFields"');
+    expect(prompt).toContain('0 = حدس محض، 100 = کاملاً مطمئن');
     expect(prompt).toContain('متن دانش‌آموز:');
     expect(prompt).toContain(STUDENT_TEXT);
   });

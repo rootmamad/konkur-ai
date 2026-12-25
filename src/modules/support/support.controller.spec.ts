@@ -1,5 +1,9 @@
 import type { ExecutionContext } from '@nestjs/common';
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  RequestMethod,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ThrottlerGuard } from '@nestjs/throttler';
 
@@ -47,17 +51,40 @@ function build() {
     .fn<Promise<{ id: string }>, [unknown]>()
     .mockResolvedValue({ id: TICKET_ID });
   const listTickets = jest
-    .fn<Promise<unknown[]>, [number | undefined]>()
+    .fn<
+      Promise<unknown[]>,
+      [number | undefined, 'open' | 'resolved' | undefined]
+    >()
     .mockResolvedValue([]);
+  const getTicket = jest
+    .fn<Promise<unknown>, [string]>()
+    .mockResolvedValue({ id: TICKET_ID, status: 'open' });
+  const replyTicket = jest
+    .fn<Promise<unknown>, [string, unknown]>()
+    .mockResolvedValue({
+      id: TICKET_ID,
+      status: 'open',
+      reply: 'پاسخ ادمین',
+      repliedBy: 'admin',
+    });
   const resolveTicket = jest
     .fn<Promise<unknown>, [string]>()
     .mockResolvedValue({ id: TICKET_ID, status: 'resolved' });
   const controller = new SupportController({
     createTicket,
     listTickets,
+    getTicket,
+    replyTicket,
     resolveTicket,
   } as unknown as SupportService);
-  return { controller, createTicket, listTickets, resolveTicket };
+  return {
+    controller,
+    createTicket,
+    listTickets,
+    getTicket,
+    replyTicket,
+    resolveTicket,
+  };
 }
 
 describe('SupportController — public submission', () => {
@@ -90,6 +117,19 @@ describe('SupportController — admin inbox', () => {
     expect(methodPath('list')).toBe('admin/support-tickets');
     expect(guardNames('list')).toEqual([JwtAuthGuard.name, RolesGuard.name]);
     expect(methodMetadata('list', ROLES_KEY)).toEqual([UserRole.ADMIN]);
+  });
+
+  it('protects the detail route with JWT + ADMIN', () => {
+    expect(methodPath('detail')).toBe('admin/support-tickets/:id');
+    expect(guardNames('detail')).toEqual([JwtAuthGuard.name, RolesGuard.name]);
+    expect(methodMetadata('detail', ROLES_KEY)).toEqual([UserRole.ADMIN]);
+  });
+
+  it('protects the reply route with JWT + ADMIN (POST)', () => {
+    expect(methodPath('reply')).toBe('admin/support-tickets/:id/reply');
+    expect(guardNames('reply')).toEqual([JwtAuthGuard.name, RolesGuard.name]);
+    expect(methodMetadata('reply', ROLES_KEY)).toEqual([UserRole.ADMIN]);
+    expect(methodMetadata('reply', 'method')).toBe(RequestMethod.POST);
   });
 
   it('protects the resolve route with JWT + ADMIN', () => {
@@ -128,7 +168,7 @@ describe('SupportController — admin inbox', () => {
 
     await controller.list(undefined);
 
-    expect(listTickets).toHaveBeenCalledWith(undefined);
+    expect(listTickets).toHaveBeenCalledWith(undefined, undefined);
   });
 
   it('parses a numeric limit', async () => {
@@ -136,7 +176,17 @@ describe('SupportController — admin inbox', () => {
 
     await controller.list('5');
 
-    expect(listTickets).toHaveBeenCalledWith(5);
+    expect(listTickets).toHaveBeenCalledWith(5, undefined);
+  });
+
+  it('passes a status filter through to the service', async () => {
+    const { controller, listTickets } = build();
+
+    await controller.list(undefined, 'open');
+    await controller.list('5', 'resolved');
+
+    expect(listTickets).toHaveBeenCalledWith(undefined, 'open');
+    expect(listTickets).toHaveBeenCalledWith(5, 'resolved');
   });
 
   it('rejects a non-numeric limit with 400', () => {
@@ -144,6 +194,33 @@ describe('SupportController — admin inbox', () => {
 
     expect(() => controller.list('abc')).toThrow(BadRequestException);
     expect(() => controller.list('0')).toThrow(BadRequestException);
+  });
+
+  it('rejects an unknown status with 400 and never reaches the service', () => {
+    const { controller, listTickets } = build();
+
+    expect(() => controller.list(undefined, 'spam')).toThrow(
+      BadRequestException,
+    );
+    expect(listTickets).not.toHaveBeenCalled();
+  });
+
+  it('gets a single ticket by id', async () => {
+    const { controller, getTicket } = build();
+
+    const result = await controller.detail(TICKET_ID);
+
+    expect(getTicket).toHaveBeenCalledWith(TICKET_ID);
+    expect(result).toEqual({ id: TICKET_ID, status: 'open' });
+  });
+
+  it('replies to a ticket by id with the reply body', async () => {
+    const { controller, replyTicket } = build();
+    const dto = { reply: 'پاسخ ادمین', repliedBy: 'admin' };
+
+    await controller.reply(TICKET_ID, dto);
+
+    expect(replyTicket).toHaveBeenCalledWith(TICKET_ID, dto);
   });
 
   it('resolves by id', async () => {

@@ -6,7 +6,13 @@ const VERSION = 7;
 const QUOTAS = { free_quiz_weekly: 3, free_quiz_max_questions: 10 };
 const NOTES = 'Updated free quiz limits';
 
-function mockDb(row?: { version: number; quotas: Record<string, unknown>; notes: string | null } | null): Db {
+function mockDb(
+  row?: {
+    version: number;
+    quotas: Record<string, unknown>;
+    notes: string | null;
+  } | null,
+): Db {
   const captured: {
     whereCondition?: any;
     orderByCondition?: any;
